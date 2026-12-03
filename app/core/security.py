@@ -69,6 +69,34 @@ def parse_tenant_daily_quotas(raw: str) -> dict[str, int]:
     return parsed
 
 
+def parse_tenant_nonnegative_ints(raw: str, setting_name: str) -> dict[str, int]:
+    """Parse tenant-specific non-negative integer settings."""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{setting_name} must be a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"{setting_name} must be a JSON object")
+    parsed: dict[str, int] = {}
+    for tenant_id, limit in value.items():
+        if not isinstance(tenant_id, str) or not _TENANT_ID_PATTERN.fullmatch(tenant_id):
+            raise ValueError(f"{setting_name} contains an invalid tenant identifier")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+            raise ValueError(f"{setting_name} values must be non-negative integers")
+        parsed[tenant_id] = limit
+    return parsed
+
+
+def tenant_active_jobs_key(tenant_id: str) -> str:
+    return f"biochem:active-jobs:{tenant_id}"
+
+
+def tenant_daily_metrics_key(tenant_id: str, day: str) -> str:
+    return f"biochem:usage:metrics:{tenant_id}:{day}"
+
+
 def tenant_daily_usage_key(tenant_id: str, day: str) -> str:
     """Return the Redis counter key for one tenant and UTC day."""
     return f"biochem:usage:daily-jobs:{tenant_id}:{day}"
