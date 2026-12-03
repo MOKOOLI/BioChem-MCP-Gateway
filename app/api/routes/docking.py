@@ -6,7 +6,8 @@ import os
 
 from redis.asyncio import Redis
 
-from app.core.security import is_valid_pdb_id
+from app.core.config import settings
+from app.core.security import is_valid_pdb_id, task_owner_key
 import asyncio
 import json
 from celery.result import AsyncResult
