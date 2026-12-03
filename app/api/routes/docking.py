@@ -35,7 +35,22 @@ class TaskResponse(BaseModel):
 @router.post("/submit", response_model=TaskResponse)
 async def submit_docking(req: DockRequest, request: Request):
     # ارسال تسک با اسم (بدون ایمپورت کردن کدهای سنگین meeko)
-    task = celery_app.send_task(
+    tenant_id = getattr(request.state, "tenant_id", "_legacy_shared")
+    task_id = str(uuid4())
+    redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    try:
+        # Persist ownership before enqueueing so a fast worker cannot race the ACL.
+        stored = await redis_client.set(
+            task_owner_key(task_id), tenant_id, ex=settings.JOB_OWNERSHIP_TTL_SECONDS, nx=True
+        )
+        if not stored:
+            raise RuntimeError("Unable to reserve task ownership metadata")
+    except Exception:
+        await redis_client.aclose()
+        raise HTTPException(503, "Task ownership service is unavailable") from None
+    await redis_client.aclose()
+    try:
+        task = celery_app.send_task(
         "dock_ligand",
         kwargs={
             "smiles": req.smiles,
