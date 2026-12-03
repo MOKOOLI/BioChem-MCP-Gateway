@@ -118,7 +118,6 @@ async def submit_docking(req: DockRequest, request: Request):
     try:
         daily_limit = daily_quota_for_tenant(tenant_id)
         concurrency_limit = tenant_concurrency_limit(tenant_id)
-        compute_price_cents = tenant_compute_price_cents(tenant_id)
     except ValueError:
         raise HTTPException(503, "Usage quota configuration is invalid") from None
     usage_day, ttl_seconds, reset_at = utc_day_window()
@@ -264,8 +263,9 @@ async def get_daily_usage(request: Request):
         "compute_seconds": int(metrics.get("compute_seconds", 0)),
         "completed_jobs": int(metrics.get("completed_jobs", 0)),
         "failed_jobs": int(metrics.get("failed_jobs", 0)),
+        "billable_compute_minutes": (int(metrics.get("compute_seconds", 0)) + 59) // 60,
         "estimated_cost_cents": (
-            (int(metrics.get("compute_seconds", 0)) * compute_price_cents + 59) // 60
+            ((int(metrics.get("compute_seconds", 0)) + 59) // 60) * compute_price_cents
         ),
         "currency": "USD",
         "pricing_note": "Estimate only; not an invoice or payment charge",
