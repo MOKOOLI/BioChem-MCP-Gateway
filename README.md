@@ -37,7 +37,7 @@ For Docker Compose, copy `docker/.env.example` to `docker/.env` and replace the 
 curl -H "X-API-Key: $API_KEY" http://localhost:8000/api/rhea/search?q=glucose
 ```
 
-**Important scope limitation:** this is a single shared deployment key for the initial hardening milestone. It is not yet per-user authentication, per-tenant authorization, usage metering, or task ownership isolation. Do not expose this shared-key deployment as a public multi-customer service until those controls, rate limits, and job quotas are implemented. The MCP stdio server is intended for a trusted local runtime and has no remote authentication layer.
+**Important scope limitation:** this is a single shared deployment key for the initial hardening milestone. It is not yet per-user login, self-service organization management, usage metering, or per-customer billing. Tenant-key mode adds tenant-scoped ownership checks for docking jobs; the legacy shared-key mode intentionally treats all callers as one shared principal. Do not expose this shared-key deployment as a public multi-customer service until those controls, rate limits, and job quotas are implemented. The MCP stdio server is intended for a trusted local runtime and has no remote authentication layer.
 
 
 ## Tenant API keys and docking job isolation
