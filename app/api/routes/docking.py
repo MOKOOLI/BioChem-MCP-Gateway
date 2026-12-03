@@ -66,10 +66,8 @@ async def verify_task_owner(task_id: str, request: Request) -> None:
     redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
     try:
         owner = await redis_client.get(task_owner_key(task_id))
-    except HTTPException:
-        raise
     except Exception:
-        raise HTTPException(503, "Usage and task ownership service is unavailable") from None
+        raise HTTPException(503, "Task ownership service is unavailable") from None
     finally:
         await redis_client.aclose()
     if owner is None or owner != tenant_id:
@@ -144,6 +142,10 @@ async def submit_docking(req: DockRequest, request: Request):
         try:
             await cleanup.delete(task_owner_key(task_id))
             await cleanup.decr(usage_key)
+        except Exception:
+            # Redis may also be unavailable during rollback; ownership metadata
+            # has a TTL and the daily counter naturally expires at UTC midnight.
+            pass
         finally:
             await cleanup.aclose()
         raise HTTPException(503, "Docking queue is unavailable") from None
