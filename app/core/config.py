@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     # API access. A single shared key is an initial deployment guard, not
     # a substitute for per-user/per-tenant API keys and authorization.
     API_KEY: str = ""
+    # JSON object mapping tenant IDs to individual API secrets, e.g. {"lab-a":"..."}.
+    # Prefer this over the legacy shared API_KEY for multi-customer deployments.
+    TENANT_API_KEYS: str = ""
+    JOB_OWNERSHIP_TTL_SECONDS: int = 604800
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
