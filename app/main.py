@@ -4,7 +4,7 @@ from loguru import logger
 
 from app.api.router import api_router
 from app.core.config import settings
-from app.core.security import api_key_matches
+from app.core.security import parse_tenant_api_keys, resolve_api_principal
 
 app = FastAPI(
     title=settings.APP_NAME,
