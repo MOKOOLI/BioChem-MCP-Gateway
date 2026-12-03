@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     JOB_OWNERSHIP_TTL_SECONDS: int = 604800
     DEFAULT_DAILY_JOB_QUOTA: int = 25
     TENANT_DAILY_JOB_QUOTAS: str = ""
+    DEFAULT_MAX_CONCURRENT_JOBS: int = 2
+    TENANT_CONCURRENT_JOB_LIMITS: str = ""
+    DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS: int = 0
+    TENANT_COMPUTE_PRICE_PER_MINUTE_CENTS: str = ""
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
