@@ -37,7 +37,7 @@ class BaseHTTPClient:
     async def get(self, path: str, params: dict | None = None) -> httpx.Response:
         if not self._client:
             raise RuntimeError("Client not initialized. Use 'async with'.")
-        logger.debug(f"GET {self.base_url}{path} params={params}")
+        logger.debug("Requesting an external biochemical data source")
         response = await self._client.get(path, params=params)
         response.raise_for_status()
         return response

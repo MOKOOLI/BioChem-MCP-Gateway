@@ -7,9 +7,23 @@ class Settings(BaseSettings):
     # App
     APP_NAME: str = "BioChem MCP Gateway"
     APP_ENV: str = "development"
-    DEBUG: bool = True
+    DEBUG: bool = False
     HOST: str = "0.0.0.0"
     PORT: int = 8000
+
+    # API access. A single shared key is an initial deployment guard, not
+    # a substitute for per-user/per-tenant API keys and authorization.
+    API_KEY: str = ""
+    # JSON object mapping tenant IDs to individual API secrets, e.g. {"lab-a":"..."}.
+    # Prefer this over the legacy shared API_KEY for multi-customer deployments.
+    TENANT_API_KEYS: str = ""
+    JOB_OWNERSHIP_TTL_SECONDS: int = 604800
+    DEFAULT_DAILY_JOB_QUOTA: int = 25
+    TENANT_DAILY_JOB_QUOTAS: str = ""
+    DEFAULT_MAX_CONCURRENT_JOBS: int = 2
+    TENANT_CONCURRENT_JOB_LIMITS: str = ""
+    DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS: int = 0
+    TENANT_COMPUTE_PRICE_PER_MINUTE_CENTS: str = ""
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
