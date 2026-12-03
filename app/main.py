@@ -45,8 +45,13 @@ async def require_api_key(request: Request, call_next):
 
 @app.on_event("startup")
 async def startup_event():
-    if settings.APP_ENV == "production" and not settings.API_KEY:
-        raise RuntimeError("API_KEY must be configured when APP_ENV=production")
+    if settings.APP_ENV == "production":
+        try:
+            tenant_keys = parse_tenant_api_keys(settings.TENANT_API_KEYS)
+        except ValueError as exc:
+            raise RuntimeError("TENANT_API_KEYS configuration is invalid") from exc
+        if not tenant_keys and not settings.API_KEY:
+            raise RuntimeError("TENANT_API_KEYS or API_KEY must be configured in production")
     logger.info("{} starting in {} mode", settings.APP_NAME, settings.APP_ENV)
 
 
