@@ -49,6 +49,31 @@ def resolve_api_principal(candidate: str | None, tenant_keys: dict[str, str], le
     return None
 
 
+def parse_tenant_daily_quotas(raw: str) -> dict[str, int]:
+    """Parse optional per-tenant daily job caps from JSON."""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("TENANT_DAILY_JOB_QUOTAS must be a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError("TENANT_DAILY_JOB_QUOTAS must be a JSON object")
+    parsed: dict[str, int] = {}
+    for tenant_id, limit in value.items():
+        if not isinstance(tenant_id, str) or not _TENANT_ID_PATTERN.fullmatch(tenant_id):
+            raise ValueError("TENANT_DAILY_JOB_QUOTAS contains an invalid tenant identifier")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError("Daily job quotas must be positive integers")
+        parsed[tenant_id] = limit
+    return parsed
+
+
+def tenant_daily_usage_key(tenant_id: str, day: str) -> str:
+    """Return the Redis counter key for one tenant and UTC day."""
+    return f"biochem:usage:daily-jobs:{tenant_id}:{day}"
+
+
 def task_owner_key(task_id: str) -> str:
     """Namespace ownership metadata separately from Celery result records."""
     return f"biochem:task-owner:{task_id}"
