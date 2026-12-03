@@ -64,4 +64,26 @@ TENANT_DAILY_JOB_QUOTAS='{"university-lab":50,"pharma-rnd":250}'
 
 A submission over the cap receives HTTP 429 with the configured limit, current usage, reset timestamp, and `Retry-After` header. The authenticated tenant can inspect its own usage at `GET /api/docking/usage/daily`; the response includes jobs submitted, daily limit, remaining allowance, and UTC reset time. Redis Lua makes quota reservation atomic under concurrent requests. If ownership registration or queue submission fails, the reserved count is rolled back.
 
-This first meter counts submitted docking jobs, not CPU/GPU seconds, molecular complexity, or monetary cost. It is an operational usage quota, not billing. Redis is the source of truth; usage history is not yet archived to a durable analytics database.
+### Concurrent job limits
+
+The default tenant limit is two queued-or-running docking jobs. Configure a different positive limit per tenant:
+
+```bash
+DEFAULT_MAX_CONCURRENT_JOBS=2
+TENANT_CONCURRENT_JOB_LIMITS='{"university-lab":3,"pharma-rnd":8}'
+```
+
+Redis sorted-set reservations are atomic and are acquired before enqueueing. A worker releases its reservation in a `finally` block after success or handled failure. Reservations expire after 48 hours as a recovery bound if a worker is terminated before cleanup; very long queue outages can therefore require operational review before accepting new work.
+
+### Compute metering and estimate-only pricing
+
+Workers record wall-clock execution seconds, completed jobs, and failed jobs per tenant and UTC day. Metrics are retained in Redis for 90 days. Configure a per-minute rate in integer US cents:
+
+```bash
+DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS=0
+TENANT_COMPUTE_PRICE_PER_MINUTE_CENTS='{"university-lab":15,"pharma-rnd":30}'
+```
+
+The usage endpoint now includes active jobs, concurrency limit, compute seconds, billable minutes (rounded up), completed/failed jobs, and an estimated cost in cents. A zero default rate means no charge estimate unless an organization-specific rate is configured. This is a transparent estimate based on wall-clock worker time, not measured CPU/GPU utilization, a contractual price, invoice, or payment. It is not a billing ledger.
+
+Redis remains the operational source of truth. Metrics are not yet archived to a durable analytics database, and worker hard-kills can prevent final usage accounting even though the concurrency reservation has an expiry.
