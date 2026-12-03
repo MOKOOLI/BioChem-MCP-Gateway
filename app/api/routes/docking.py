@@ -33,7 +33,7 @@ class TaskResponse(BaseModel):
     message: str
 
 @router.post("/submit", response_model=TaskResponse)
-async def submit_docking(req: DockRequest):
+async def submit_docking(req: DockRequest, request: Request):
     # ارسال تسک با اسم (بدون ایمپورت کردن کدهای سنگین meeko)
     task = celery_app.send_task(
         "dock_ligand",
