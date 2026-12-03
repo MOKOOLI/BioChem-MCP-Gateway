@@ -88,6 +88,7 @@ async def submit_docking(req: DockRequest, request: Request):
     usage_day, ttl_seconds, reset_at = utc_day_window()
     usage_key = tenant_daily_usage_key(tenant_id, usage_day)
     redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    quota_reserved = False
     try:
         allowed, used = await redis_client.eval(
             RESERVE_DAILY_JOB_LUA, 1, usage_key, ttl_seconds, daily_limit
@@ -103,6 +104,7 @@ async def submit_docking(req: DockRequest, request: Request):
                 },
                 headers={"Retry-After": str(ttl_seconds)},
             )
+        quota_reserved = True
         # Persist ownership before enqueueing so a fast worker cannot race the ACL.
         stored = await redis_client.set(
             task_owner_key(task_id),
@@ -112,8 +114,17 @@ async def submit_docking(req: DockRequest, request: Request):
         )
         if not stored:
             raise RuntimeError("Unable to reserve task ownership metadata")
+    except HTTPException:
+        if quota_reserved:
+            await redis_client.decr(usage_key)
+        raise
     except Exception:
-        raise HTTPException(503, "Task ownership service is unavailable") from None
+        if quota_reserved:
+            try:
+                await redis_client.decr(usage_key)
+            except Exception:
+                pass
+        raise HTTPException(503, "Usage and task ownership service is unavailable") from None
     finally:
         await redis_client.aclose()
 
