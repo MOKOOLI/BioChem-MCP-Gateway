@@ -30,7 +30,7 @@ VINA_TIMEOUT_SECONDS = 540
 
 
 @celery_app.task(bind=True, name="dock_ligand")
-def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8, tenant_id: str = "_legacy_shared") -> dict:
+def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8, tenant_id: str = "_legacy_shared", usage_day: str | None = None) -> dict:
     """Run a bounded docking task against a validated PDB accession."""
 
     started_at = time.monotonic()
@@ -189,8 +189,8 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8, te
             return {"status": "error", "error": "Docking task failed unexpectedly"}
     finally:
         elapsed_seconds = max(1, int(time.monotonic() - started_at + 0.999))
-        usage_day = datetime.now(timezone.utc).date().isoformat()
-        metrics_key = tenant_daily_metrics_key(tenant_id, usage_day)
+        metrics_period = usage_day or datetime.now(timezone.utc).date().isoformat()
+        metrics_key = tenant_daily_metrics_key(tenant_id, metrics_period)
         client = None
         try:
             client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
