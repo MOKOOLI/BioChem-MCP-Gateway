@@ -141,7 +141,7 @@ async def stream_docking_status(task_id: str, request: Request):
 
             current_state = f"{task.state}-{json.dumps(task.info) if task.info else ''}"
             if current_state != last_state:
-                yield f"data: {json.dumps(payload, ensure_ascii=False)}\\n\\n"
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 last_state = current_state
 
             if task.state in ("SUCCESS", "FAILURE"):
