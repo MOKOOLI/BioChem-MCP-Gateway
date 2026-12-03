@@ -13,6 +13,10 @@ from app.core.security import is_valid_exhaustiveness, is_valid_pdb_id
 from app.workers.celery_app import celery_app
 
 
+MAX_RECEPTOR_BYTES = 100 * 1024 * 1024
+SUBPROCESS_TIMEOUT_SECONDS = 120
+
+
 @celery_app.task(bind=True, name="dock_ligand")
 def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8) -> dict:
     if not is_valid_pdb_id(pdb_id):
@@ -51,7 +55,7 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8) ->
             self.update_state(state="PROGRESS", meta={"step": "convert_receptor"})
             subprocess.run(
                 ["obabel", str(receptor_cif), "-O", str(receptor_pdb), "-h"],
-                check=True, capture_output=True,
+                check=True, capture_output=True, timeout=SUBPROCESS_TIMEOUT_SECONDS,
             )
 
             # 3. استخراج فقط زنجیره A (حذف لیگاند، آب و یون‌های اضافی)
