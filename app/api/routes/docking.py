@@ -175,10 +175,13 @@ async def submit_docking(req: DockRequest, request: Request):
         if not stored:
             raise RuntimeError("Unable to reserve task ownership metadata")
     except HTTPException:
-        if concurrency_reserved:
-            await redis_client.zrem(active_key, task_id)
-        if quota_reserved:
-            await redis_client.decr(usage_key)
+        try:
+            if concurrency_reserved:
+                await redis_client.zrem(active_key, task_id)
+            if quota_reserved:
+                await redis_client.decr(usage_key)
+        except Exception:
+            pass
         raise
     except Exception:
         if concurrency_reserved:
@@ -203,6 +206,7 @@ async def submit_docking(req: DockRequest, request: Request):
                 "pdb_id": req.pdb_id,
                 "exhaustiveness": req.exhaustiveness,
                 "tenant_id": tenant_id,
+                "usage_day": usage_day,
             },
             queue="docking",
             task_id=task_id,
