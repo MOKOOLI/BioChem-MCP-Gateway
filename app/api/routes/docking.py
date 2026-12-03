@@ -1,6 +1,9 @@
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+from uuid import UUID
+
+from app.core.security import is_valid_pdb_id
 import asyncio
 import json
 from celery.result import AsyncResult
@@ -9,9 +12,16 @@ from app.workers.celery_app import celery_app
 router = APIRouter(prefix="/api/docking", tags=["docking"])
 
 class DockRequest(BaseModel):
-    smiles: str
+    smiles: str = Field(min_length=1, max_length=4096)
     pdb_id: str
-    exhaustiveness: int = 8
+    exhaustiveness: int = Field(default=8, ge=1, le=32)
+
+    @field_validator("pdb_id")
+    @classmethod
+    def validate_pdb_id(cls, value: str) -> str:
+        if not is_valid_pdb_id(value):
+            raise ValueError("pdb_id must be a four-character PDB accession")
+        return value.lower()
 
 class TaskResponse(BaseModel):
     task_id: str
@@ -38,7 +48,10 @@ async def submit_docking(req: DockRequest):
 
 @router.get("/{task_id}")
 async def get_docking_status(task_id: str):
-    # گرفتن نتیجه با استفاده از AsyncResult
+    try:
+        task_id = str(UUID(task_id))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(400, "Invalid task identifier") from None
     task = AsyncResult(task_id, app=celery_app)
     response = {"task_id": task_id, "state": task.state}
     if task.state == "PENDING":
@@ -48,12 +61,17 @@ async def get_docking_status(task_id: str):
     elif task.state == "SUCCESS":
         response["result"] = task.result
     elif task.state == "FAILURE":
-        response["error"] = str(task.info)
+        response["error"] = "Docking task failed"
     return response
 
 @router.get("/{task_id}/stream")
 async def stream_docking_status(task_id: str, request: Request):
     """SSE endpoint برای مشاهده پیشرفت داکینگ به صورت زنده"""
+    try:
+        task_id = str(UUID(task_id))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(400, "Invalid task identifier") from None
+
     async def event_generator():
         last_state = None
         while True:
