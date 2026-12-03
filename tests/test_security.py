@@ -5,6 +5,8 @@ from app.core.security import (
     parse_tenant_api_keys,
     resolve_api_principal,
     task_owner_key,
+    parse_tenant_daily_quotas,
+    tenant_daily_usage_key,
 )
 
 
@@ -64,3 +66,37 @@ def test_api_key_resolves_to_tenant_and_disables_legacy_fallback_when_tenants_ex
 
 def test_task_owner_keys_are_namespaced():
     assert task_owner_key("task-123") == "biochem:task-owner:task-123"
+
+
+
+def test_tenant_daily_quotas_validate_limits_and_tenant_ids():
+    import json
+
+    assert parse_tenant_daily_quotas(json.dumps({"lab-a": 10, "pharma_1": 100})) == {
+        "lab-a": 10,
+        "pharma_1": 100,
+    }
+    assert parse_tenant_daily_quotas("") == {}
+    for invalid in (
+        '{"../admin": 10}',
+        '{"lab": 0}',
+        '{"lab": -1}',
+        '{"lab": true}',
+        '[10]',
+        'invalid-json',
+    ):
+        try:
+            parse_tenant_daily_quotas(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid daily quota configuration was accepted")
+
+
+def test_tenant_usage_counter_is_namespaced_by_tenant_and_day():
+    assert tenant_daily_usage_key("lab-a", "2026-12-03") == (
+        "biochem:usage:daily-jobs:lab-a:2026-12-03"
+    )
+    assert tenant_daily_usage_key("lab-a", "2026-12-03") != tenant_daily_usage_key(
+        "lab-b", "2026-12-03"
+    )
