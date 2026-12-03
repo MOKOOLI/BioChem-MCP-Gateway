@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime, time, timedelta, timezone
 from uuid import UUID, uuid4
 
 from celery.result import AsyncResult
@@ -9,10 +10,35 @@ from pydantic import BaseModel, Field, field_validator
 from redis.asyncio import Redis
 
 from app.core.config import settings
-from app.core.security import is_valid_pdb_id, task_owner_key
+from app.core.security import is_valid_pdb_id, parse_tenant_daily_quotas, task_owner_key, tenant_daily_usage_key
 from app.workers.celery_app import celery_app
 
 router = APIRouter(prefix="/api/docking", tags=["docking"])
+
+RESERVE_DAILY_JOB_LUA = """
+local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+if current > tonumber(ARGV[2]) then
+    redis.call('DECR', KEYS[1])
+    return {0, current - 1}
+end
+return {1, current}
+"""
+
+
+def daily_quota_for_tenant(tenant_id: str) -> int:
+    if settings.DEFAULT_DAILY_JOB_QUOTA < 1:
+        raise ValueError("DEFAULT_DAILY_JOB_QUOTA must be positive")
+    overrides = parse_tenant_daily_quotas(settings.TENANT_DAILY_JOB_QUOTAS)
+    return overrides.get(tenant_id, settings.DEFAULT_DAILY_JOB_QUOTA)
+
+
+def utc_day_window(now: datetime | None = None) -> tuple[str, int, datetime]:
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    tomorrow = datetime.combine(current.date() + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    return current.date().isoformat(), max(1, int((tomorrow - current).total_seconds())), tomorrow
 
 
 class DockRequest(BaseModel):
@@ -40,8 +66,10 @@ async def verify_task_owner(task_id: str, request: Request) -> None:
     redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
     try:
         owner = await redis_client.get(task_owner_key(task_id))
+    except HTTPException:
+        raise
     except Exception:
-        raise HTTPException(503, "Task ownership service is unavailable") from None
+        raise HTTPException(503, "Usage and task ownership service is unavailable") from None
     finally:
         await redis_client.aclose()
     if owner is None or owner != tenant_id:
@@ -53,8 +81,28 @@ async def verify_task_owner(task_id: str, request: Request) -> None:
 async def submit_docking(req: DockRequest, request: Request):
     tenant_id = getattr(request.state, "tenant_id", "_legacy_shared")
     task_id = str(uuid4())
+    try:
+        daily_limit = daily_quota_for_tenant(tenant_id)
+    except ValueError:
+        raise HTTPException(503, "Usage quota configuration is invalid") from None
+    usage_day, ttl_seconds, reset_at = utc_day_window()
+    usage_key = tenant_daily_usage_key(tenant_id, usage_day)
     redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
     try:
+        allowed, used = await redis_client.eval(
+            RESERVE_DAILY_JOB_LUA, 1, usage_key, ttl_seconds, daily_limit
+        )
+        if not allowed:
+            raise HTTPException(
+                429,
+                detail={
+                    "error": "daily_job_quota_exceeded",
+                    "daily_limit": daily_limit,
+                    "used": int(used),
+                    "resets_at": reset_at.isoformat(),
+                },
+                headers={"Retry-After": str(ttl_seconds)},
+            )
         # Persist ownership before enqueueing so a fast worker cannot race the ACL.
         stored = await redis_client.set(
             task_owner_key(task_id),
@@ -84,6 +132,7 @@ async def submit_docking(req: DockRequest, request: Request):
         cleanup = Redis.from_url(settings.REDIS_URL, decode_responses=True)
         try:
             await cleanup.delete(task_owner_key(task_id))
+            await cleanup.decr(usage_key)
         finally:
             await cleanup.aclose()
         raise HTTPException(503, "Docking queue is unavailable") from None
@@ -93,6 +142,32 @@ async def submit_docking(req: DockRequest, request: Request):
         status="submitted",
         message=f"Poll /api/docking/{task_id} or use SSE at /api/docking/{task_id}/stream",
     )
+
+
+@router.get("/usage/daily")
+async def get_daily_usage(request: Request):
+    """Return only the authenticated tenant's own daily submission usage."""
+    tenant_id = getattr(request.state, "tenant_id", "_legacy_shared")
+    try:
+        daily_limit = daily_quota_for_tenant(tenant_id)
+    except ValueError:
+        raise HTTPException(503, "Usage quota configuration is invalid") from None
+    usage_day, _, reset_at = utc_day_window()
+    redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    try:
+        used = int(await redis_client.get(tenant_daily_usage_key(tenant_id, usage_day)) or 0)
+    except Exception:
+        raise HTTPException(503, "Usage metering service is unavailable") from None
+    finally:
+        await redis_client.aclose()
+    return {
+        "period": "UTC day",
+        "date": usage_day,
+        "jobs_submitted": used,
+        "daily_limit": daily_limit,
+        "remaining": max(0, daily_limit - used),
+        "resets_at": reset_at.isoformat(),
+    }
 
 
 @router.get("/{task_id}")
