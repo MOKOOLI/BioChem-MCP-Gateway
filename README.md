@@ -38,3 +38,16 @@ curl -H "X-API-Key: $API_KEY" http://localhost:8000/api/rhea/search?q=glucose
 ```
 
 **Important scope limitation:** this is a single shared deployment key for the initial hardening milestone. It is not yet per-user authentication, per-tenant authorization, usage metering, or task ownership isolation. Do not expose this shared-key deployment as a public multi-customer service until those controls, rate limits, and job quotas are implemented. The MCP stdio server is intended for a trusted local runtime and has no remote authentication layer.
+
+
+## Tenant API keys and docking job isolation
+
+For a multi-organization deployment, configure `TENANT_API_KEYS` as a JSON object whose keys are stable tenant IDs and whose values are unique random secrets of at least 32 characters. Example (replace these placeholders with independently generated secrets):
+
+```bash
+TENANT_API_KEYS='{"university-lab":"REPLACE_WITH_40_PLUS_RANDOM_CHARACTERS","pharma-rnd":"REPLACE_WITH_ANOTHER_40_PLUS_RANDOM_CHARACTERS"}'
+```
+
+When `TENANT_API_KEYS` is configured, tenant keys are used for API authentication and the legacy shared `API_KEY` is not accepted as a fallback. Docking submission writes the tenant owner to Redis before enqueueing the Celery task. Both status polling and SSE streaming verify that owner; unknown, expired, or cross-tenant task IDs return the same 404 response. Ownership metadata expires after `JOB_OWNERSHIP_TTL_SECONDS` (7 days by default), so task result retention should be aligned with that period.
+
+This is an environment-managed tenant-key MVP, not a self-service organization/account system: key issuance, rotation workflows, billing, rate limits, per-tenant compute quotas, and database-backed audit history remain future work. Redis availability is required for docking submission and task access; the API fails closed if ownership metadata cannot be checked.
