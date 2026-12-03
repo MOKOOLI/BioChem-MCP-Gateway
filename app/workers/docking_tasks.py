@@ -168,6 +168,7 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8, te
                             continue
     
                 self.update_state(state="PROGRESS", meta={"step": "done"})
+                task_outcome = "completed"
                 return {
                     "status": "ok",
                     "pdb_id": pdb_id,
