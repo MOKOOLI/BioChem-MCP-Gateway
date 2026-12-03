@@ -8,13 +8,23 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 from meeko import MoleculePreparation, PDBQTWriterLegacy
 
+from app.core.security import is_valid_exhaustiveness, is_valid_pdb_id
+
 from app.workers.celery_app import celery_app
 
 
 @celery_app.task(bind=True, name="dock_ligand")
 def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8) -> dict:
+    if not is_valid_pdb_id(pdb_id):
+        return {"status": "error", "error": "Invalid PDB accession"}
+    if not is_valid_exhaustiveness(exhaustiveness):
+        return {"status": "error", "error": "Exhaustiveness must be between 1 and 32"}
+    if not smiles or len(smiles) > 4096:
+        return {"status": "error", "error": "SMILES input is empty or too long"}
+
+    pdb_id = pdb_id.lower()
     self.update_state(state="PROGRESS", meta={"step": "start"})
-    logger.info(f"Starting docking: SMILES={smiles}, PDB={pdb_id}")
+    logger.info("Starting docking for PDB accession {}", pdb_id)
 
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -58,7 +68,7 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8) ->
             self.update_state(state="PROGRESS", meta={"step": "prepare_ligand"})
             mol = Chem.MolFromSmiles(smiles)
             if mol is None:
-                return {"status": "error", "error": f"Invalid SMILES: {smiles}"}
+                return {"status": "error", "error": "Invalid or unsupported SMILES input"}
             
             mol = Chem.AddHs(mol)
             result = AllChem.EmbedMolecule(mol, randomSeed=42)
