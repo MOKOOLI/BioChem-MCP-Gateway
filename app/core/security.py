@@ -1,5 +1,4 @@
 """Small security primitives shared by the API and tests."""
-import hashlib
 import hmac
 import json
 import re
