@@ -7,9 +7,13 @@ class Settings(BaseSettings):
     # App
     APP_NAME: str = "BioChem MCP Gateway"
     APP_ENV: str = "development"
-    DEBUG: bool = True
+    DEBUG: bool = False
     HOST: str = "0.0.0.0"
     PORT: int = 8000
+
+    # API access. A single shared key is an initial deployment guard, not
+    # a substitute for per-user/per-tenant API keys and authorization.
+    API_KEY: str = ""
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
