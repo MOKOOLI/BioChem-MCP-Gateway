@@ -9,21 +9,24 @@ from rdkit.Chem import AllChem
 from meeko import MoleculePreparation, PDBQTWriterLegacy
 
 from app.core.security import is_valid_exhaustiveness, is_valid_pdb_id
-
 from app.workers.celery_app import celery_app
 
 
 MAX_RECEPTOR_BYTES = 100 * 1024 * 1024
-SUBPROCESS_TIMEOUT_SECONDS = 120
+MAX_SMILES_LENGTH = 4096
+MAX_DOCKING_HEAVY_ATOMS = 200
+PREPARATION_TIMEOUT_SECONDS = 120
+VINA_TIMEOUT_SECONDS = 540
 
 
 @celery_app.task(bind=True, name="dock_ligand")
 def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8) -> dict:
+    """Run a bounded docking task against a validated PDB accession."""
     if not is_valid_pdb_id(pdb_id):
         return {"status": "error", "error": "Invalid PDB accession"}
     if not is_valid_exhaustiveness(exhaustiveness):
         return {"status": "error", "error": "Exhaustiveness must be between 1 and 32"}
-    if not smiles or len(smiles) > 4096:
+    if not smiles or len(smiles) > MAX_SMILES_LENGTH:
         return {"status": "error", "error": "SMILES input is empty or too long"}
 
     pdb_id = pdb_id.lower()
@@ -42,107 +45,113 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8) ->
             box_txt = tmp_path / "receptor.box.txt"
             out_pdbqt = tmp_path / "out.pdbqt"
 
-            # 1. Download receptor from PDBe
             self.update_state(state="PROGRESS", meta={"step": "download_receptor"})
-            cif_url = f"https://www.ebi.ac.uk/pdbe/static/entry/{pdb_id.lower()}_updated.cif"
-            with httpx.stream("GET", cif_url, timeout=60) as r:
-                r.raise_for_status()
-                with open(receptor_cif, "wb") as f:
-                    for chunk in r.iter_bytes():
-                        f.write(chunk)
+            cif_url = f"https://www.ebi.ac.uk/pdbe/static/entry/{pdb_id}_updated.cif"
+            with httpx.stream("GET", cif_url, timeout=60) as response:
+                response.raise_for_status()
+                content_length = response.headers.get("content-length")
+                if content_length and int(content_length) > MAX_RECEPTOR_BYTES:
+                    raise ValueError("Receptor structure exceeds the configured download limit")
+                downloaded_bytes = 0
+                with open(receptor_cif, "wb") as file_obj:
+                    for chunk in response.iter_bytes():
+                        downloaded_bytes += len(chunk)
+                        if downloaded_bytes > MAX_RECEPTOR_BYTES:
+                            raise ValueError("Receptor structure exceeds the configured download limit")
+                        file_obj.write(chunk)
 
-            # 2. Convert CIF → PDB via openbabel
             self.update_state(state="PROGRESS", meta={"step": "convert_receptor"})
             subprocess.run(
                 ["obabel", str(receptor_cif), "-O", str(receptor_pdb), "-h"],
-                check=True, capture_output=True, timeout=SUBPROCESS_TIMEOUT_SECONDS,
+                check=True,
+                capture_output=True,
+                timeout=PREPARATION_TIMEOUT_SECONDS,
             )
 
-            # 3. استخراج فقط زنجیره A (حذف لیگاند، آب و یون‌های اضافی)
             self.update_state(state="PROGRESS", meta={"step": "clean_receptor"})
-            with open(receptor_pdb, "r") as fin, open(cleaned_pdb, "w") as fout:
-                for line in fin:
-                    if line.startswith(("ATOM", "HETATM")):
-                        if line[21] == "A":
-                            res_name = line[17:20].strip()
-                            if res_name not in ("HOH", "WAT"):
-                                fout.write(line)
+            with open(receptor_pdb, "r") as source, open(cleaned_pdb, "w") as target:
+                for line in source:
+                    if line.startswith(("ATOM", "HETATM")) and len(line) > 21:
+                        if line[21] == "A" and line[17:20].strip() not in ("HOH", "WAT"):
+                            target.write(line)
 
-            # 4. Prepare ligand from SMILES using Meeko Python API
             self.update_state(state="PROGRESS", meta={"step": "prepare_ligand"})
             mol = Chem.MolFromSmiles(smiles)
             if mol is None:
                 return {"status": "error", "error": "Invalid or unsupported SMILES input"}
-            
+            if mol.GetNumHeavyAtoms() > MAX_DOCKING_HEAVY_ATOMS:
+                return {
+                    "status": "error",
+                    "error": f"Molecule exceeds the {MAX_DOCKING_HEAVY_ATOMS}-heavy-atom docking limit",
+                }
+
             mol = Chem.AddHs(mol)
-            result = AllChem.EmbedMolecule(mol, randomSeed=42)
-            if result != 0:
+            if AllChem.EmbedMolecule(mol, randomSeed=42) != 0:
                 return {"status": "error", "error": "Failed to embed 3D coordinates"}
-            
             AllChem.MMFFOptimizeMolecule(mol)
 
             preparator = MoleculePreparation()
             mol_setups = preparator.prepare(mol)
             if not mol_setups:
-                return {"status": "error", "error": "Meeko failed to prepare molecule"}
-            
+                return {"status": "error", "error": "Molecule preparation failed"}
+
             pdbqt_result = PDBQTWriterLegacy.write_string(mol_setups[0])
             pdbqt_string = pdbqt_result[0] if isinstance(pdbqt_result, tuple) else pdbqt_result
-            
-            with open(ligand_pdbqt, "w") as f:
-                f.write(pdbqt_string)
+            with open(ligand_pdbqt, "w") as file_obj:
+                file_obj.write(pdbqt_string)
 
-            # 5. Meeko: receptor PDB → PDBQT + ساخت خودکار فایل box.txt
             self.update_state(state="PROGRESS", meta={"step": "prepare_receptor"})
             subprocess.run(
                 [
                     "mk_prepare_receptor.py",
                     "-i", str(cleaned_pdb),
                     "-o", str(receptor_basename),
-                    "-p",
-                    "-v",
+                    "-p", "-v",
                     "--box_size", "22", "22", "22",
                     "--box_center", "0", "0", "0",
                     "-a",
-                    "--delete_residues", "HOH"
+                    "--delete_residues", "HOH",
                 ],
-                check=True, capture_output=True,
+                check=True,
+                capture_output=True,
+                timeout=PREPARATION_TIMEOUT_SECONDS,
             )
-            
-            expected_box_file = tmp_path / "receptor.box.txt"
-            if not expected_box_file.exists():
-                with open(expected_box_file, "w") as f:
-                    f.write("center_x = 0\ncenter_y = 0\ncenter_z = 0\nsize_x = 22\nsize_y = 22\nsize_z = 22\n")
 
-            # 6. Run Vina با استفاده از فایل box.txt
+            if not box_txt.exists():
+                box_txt.write_text(
+                    "center_x = 0\ncenter_y = 0\ncenter_z = 0\n"
+                    "size_x = 22\nsize_y = 22\nsize_z = 22\n",
+                    encoding="utf-8",
+                )
+
             self.update_state(state="PROGRESS", meta={"step": "vina"})
             result = subprocess.run(
                 [
                     "vina",
                     "--receptor", str(receptor_pdbqt),
                     "--ligand", str(ligand_pdbqt),
-                    "--config", str(expected_box_file),
+                    "--config", str(box_txt),
                     "--out", str(out_pdbqt),
                     "--exhaustiveness", str(exhaustiveness),
                     "--num_modes", "10",
                 ],
-                capture_output=True, text=True, timeout=540,
+                capture_output=True,
+                text=True,
+                timeout=VINA_TIMEOUT_SECONDS,
             )
 
             if result.returncode != 0:
-                return {"status": "error", "error": result.stderr[:500]}
+                logger.error("Docking engine returned a non-zero exit code")
+                return {"status": "error", "error": "Docking engine failed; inspect authorized server logs"}
 
-            # 7. Parse energies from stdout
             energies = []
-            for line in result.stdout.split("\n"):
-                line = line.strip()
-                if line and line[0].isdigit():
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        try:
-                            energies.append(float(parts[1]))
-                        except ValueError:
-                            pass
+            for line in result.stdout.splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[0].isdigit():
+                    try:
+                        energies.append(float(parts[1]))
+                    except ValueError:
+                        continue
 
             self.update_state(state="PROGRESS", meta={"step": "done"})
             return {
@@ -154,9 +163,12 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8) ->
                 "best_energy": min(energies) if energies else None,
             }
 
-    except subprocess.CalledProcessError as e:
-        logger.error(f"Docking failed at subprocess step: {e.stderr[:500]}")
+    except subprocess.TimeoutExpired:
+        logger.warning("Docking subprocess exceeded its execution time limit")
+        return {"status": "error", "error": "Docking preparation timed out"}
+    except subprocess.CalledProcessError:
+        logger.exception("Docking failed during a subprocess step")
         return {"status": "error", "error": "Docking preparation failed"}
-    except Exception as e:
-        logger.exception(f"Docking crashed: {e}")
-        return {"status": "error", "error": str(e)}
+    except Exception:
+        logger.exception("Docking task failed unexpectedly")
+        return {"status": "error", "error": "Docking task failed unexpectedly"}
