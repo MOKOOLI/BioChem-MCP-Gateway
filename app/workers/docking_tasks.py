@@ -152,7 +152,7 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8) ->
 
     except subprocess.CalledProcessError as e:
         logger.error(f"Docking failed at subprocess step: {e.stderr[:500]}")
-        return {"status": "error", "error": e.stderr[:500]}
+        return {"status": "error", "error": "Docking preparation failed"}
     except Exception as e:
         logger.exception(f"Docking crashed: {e}")
         return {"status": "error", "error": str(e)}
