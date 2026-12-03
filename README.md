@@ -51,3 +51,17 @@ TENANT_API_KEYS='{"university-lab":"REPLACE_WITH_40_PLUS_RANDOM_CHARACTERS","pha
 When `TENANT_API_KEYS` is configured, tenant keys are used for API authentication and the legacy shared `API_KEY` is not accepted as a fallback. Docking submission writes the tenant owner to Redis before enqueueing the Celery task. Both status polling and SSE streaming verify that owner; unknown, expired, or cross-tenant task IDs return the same 404 response. Ownership metadata expires after `JOB_OWNERSHIP_TTL_SECONDS` (7 days by default), so task result retention should be aligned with that period.
 
 This is an environment-managed tenant-key MVP, not a self-service organization/account system: key issuance, rotation workflows, billing, rate limits, per-tenant compute quotas, and database-backed audit history remain future work. Redis availability is required for docking submission and task access; the API fails closed if ownership metadata cannot be checked.
+
+
+## Tenant quotas and usage metering
+
+Docking submissions are metered per tenant using an atomic Redis counter scoped to the UTC calendar day. The default cap is 25 submitted jobs per tenant per UTC day. Set `DEFAULT_DAILY_JOB_QUOTA` to change the default, or provide per-tenant overrides through `TENANT_DAILY_JOB_QUOTAS`:
+
+```bash
+DEFAULT_DAILY_JOB_QUOTA=25
+TENANT_DAILY_JOB_QUOTAS='{"university-lab":50,"pharma-rnd":250}'
+```
+
+A submission over the cap receives HTTP 429 with the configured limit, current usage, reset timestamp, and `Retry-After` header. The authenticated tenant can inspect its own usage at `GET /api/docking/usage/daily`; the response includes jobs submitted, daily limit, remaining allowance, and UTC reset time. Redis Lua makes quota reservation atomic under concurrent requests. If ownership registration or queue submission fails, the reserved count is rolled back.
+
+This first meter counts submitted docking jobs, not CPU/GPU seconds, molecular complexity, or monetary cost. It is an operational usage quota, not billing. Redis is the source of truth; usage history is not yet archived to a durable analytics database.
