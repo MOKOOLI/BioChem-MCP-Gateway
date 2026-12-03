@@ -7,6 +7,9 @@ from app.core.security import (
     task_owner_key,
     parse_tenant_daily_quotas,
     tenant_daily_usage_key,
+    tenant_active_jobs_key,
+    tenant_daily_metrics_key,
+    parse_tenant_nonnegative_ints,
 )
 
 
@@ -99,4 +102,33 @@ def test_tenant_usage_counter_is_namespaced_by_tenant_and_day():
     )
     assert tenant_daily_usage_key("lab-a", "2026-12-03") != tenant_daily_usage_key(
         "lab-b", "2026-12-03"
+    )
+
+
+
+def test_tenant_compute_pricing_rejects_negative_or_invalid_values():
+    import json
+
+    assert parse_tenant_nonnegative_ints(
+        json.dumps({"lab-a": 0, "pharma": 125}), "TEST_RATES"
+    ) == {"lab-a": 0, "pharma": 125}
+    for invalid in (
+        '{"lab": -1}',
+        '{"lab": true}',
+        '[10]',
+        'invalid-json',
+        '{"../tenant": 10}',
+    ):
+        try:
+            parse_tenant_nonnegative_ints(invalid, "TEST_RATES")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid tenant pricing configuration was accepted")
+
+
+def test_tenant_compute_metrics_and_active_job_keys_are_isolated():
+    assert tenant_active_jobs_key("lab-a") != tenant_active_jobs_key("lab-b")
+    assert tenant_daily_metrics_key("lab-a", "2026-12-03") == (
+        "biochem:usage:metrics:lab-a:2026-12-03"
     )
