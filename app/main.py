@@ -21,16 +21,25 @@ app.include_router(api_router)
 async def require_api_key(request: Request, call_next):
     """Protect /api routes; leave platform health probes public."""
     if request.url.path.startswith("/api/"):
-        configured_key = settings.API_KEY
-        if not configured_key:
+        try:
+            tenant_keys = parse_tenant_api_keys(settings.TENANT_API_KEYS)
+        except ValueError:
+            logger.exception("Tenant API key configuration is invalid")
+            return JSONResponse(status_code=503, content={"detail": "API access configuration is invalid"})
+        if not tenant_keys and not settings.API_KEY:
             if settings.APP_ENV == "production":
                 return JSONResponse(status_code=503, content={"detail": "API access is not configured"})
-        elif not api_key_matches(request.headers.get("X-API-Key"), configured_key):
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Valid X-API-Key header required"},
-                headers={"WWW-Authenticate": "ApiKey"},
+        else:
+            principal = resolve_api_principal(
+                request.headers.get("X-API-Key"), tenant_keys, settings.API_KEY
             )
+            if principal is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Valid X-API-Key header required"},
+                    headers={"WWW-Authenticate": "ApiKey"},
+                )
+            request.state.tenant_id = principal
     return await call_next(request)
 
 
