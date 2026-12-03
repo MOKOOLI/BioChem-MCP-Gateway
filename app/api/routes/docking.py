@@ -10,10 +10,29 @@ from pydantic import BaseModel, Field, field_validator
 from redis.asyncio import Redis
 
 from app.core.config import settings
-from app.core.security import is_valid_pdb_id, parse_tenant_daily_quotas, task_owner_key, tenant_daily_usage_key
+from app.core.security import (
+    is_valid_pdb_id,
+    parse_tenant_daily_quotas,
+    parse_tenant_nonnegative_ints,
+    task_owner_key,
+    tenant_active_jobs_key,
+    tenant_daily_metrics_key,
+    tenant_daily_usage_key,
+)
 from app.workers.celery_app import celery_app
 
 router = APIRouter(prefix="/api/docking", tags=["docking"])
+
+RESERVE_CONCURRENT_JOB_LUA = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[1]))
+local current = redis.call('ZCARD', KEYS[1])
+if current >= tonumber(ARGV[3]) then
+    return {0, current}
+end
+redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[4])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
+return {1, current + 1}
+"""
 
 RESERVE_DAILY_JOB_LUA = """
 local current = redis.call('INCR', KEYS[1])
@@ -33,6 +52,23 @@ def daily_quota_for_tenant(tenant_id: str) -> int:
         raise ValueError("DEFAULT_DAILY_JOB_QUOTA must be positive")
     overrides = parse_tenant_daily_quotas(settings.TENANT_DAILY_JOB_QUOTAS)
     return overrides.get(tenant_id, settings.DEFAULT_DAILY_JOB_QUOTA)
+
+
+def tenant_concurrency_limit(tenant_id: str) -> int:
+    if settings.DEFAULT_MAX_CONCURRENT_JOBS < 1:
+        raise ValueError("DEFAULT_MAX_CONCURRENT_JOBS must be positive")
+    overrides = parse_tenant_daily_quotas(settings.TENANT_CONCURRENT_JOB_LIMITS)
+    return overrides.get(tenant_id, settings.DEFAULT_MAX_CONCURRENT_JOBS)
+
+
+def tenant_compute_price_cents(tenant_id: str) -> int:
+    if settings.DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS < 0:
+        raise ValueError("DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS cannot be negative")
+    overrides = parse_tenant_nonnegative_ints(
+        settings.TENANT_COMPUTE_PRICE_PER_MINUTE_CENTS,
+        "TENANT_COMPUTE_PRICE_PER_MINUTE_CENTS",
+    )
+    return overrides.get(tenant_id, settings.DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS)
 
 
 def utc_day_window(now: datetime | None = None) -> tuple[str, int, datetime]:
@@ -81,12 +117,18 @@ async def submit_docking(req: DockRequest, request: Request):
     task_id = str(uuid4())
     try:
         daily_limit = daily_quota_for_tenant(tenant_id)
+        concurrency_limit = tenant_concurrency_limit(tenant_id)
+        compute_price_cents = tenant_compute_price_cents(tenant_id)
     except ValueError:
         raise HTTPException(503, "Usage quota configuration is invalid") from None
     usage_day, ttl_seconds, reset_at = utc_day_window()
     usage_key = tenant_daily_usage_key(tenant_id, usage_day)
     redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
     quota_reserved = False
+    concurrency_reserved = False
+    active_key = tenant_active_jobs_key(tenant_id)
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    active_lease_expiry = now_epoch + 172800
     try:
         allowed, used = await redis_client.eval(
             RESERVE_DAILY_JOB_LUA, 1, usage_key, ttl_seconds, daily_limit
@@ -103,6 +145,27 @@ async def submit_docking(req: DockRequest, request: Request):
                 headers={"Retry-After": str(ttl_seconds)},
             )
         quota_reserved = True
+        concurrent_allowed, active_count = await redis_client.eval(
+            RESERVE_CONCURRENT_JOB_LUA,
+            1,
+            active_key,
+            now_epoch,
+            active_lease_expiry,
+            concurrency_limit,
+            task_id,
+            172800,
+        )
+        if not concurrent_allowed:
+            raise HTTPException(
+                429,
+                detail={
+                    "error": "concurrent_job_limit_exceeded",
+                    "concurrent_limit": concurrency_limit,
+                    "active_jobs": int(active_count),
+                },
+                headers={"Retry-After": "30"},
+            )
+        concurrency_reserved = True
         # Persist ownership before enqueueing so a fast worker cannot race the ACL.
         stored = await redis_client.set(
             task_owner_key(task_id),
@@ -113,10 +176,17 @@ async def submit_docking(req: DockRequest, request: Request):
         if not stored:
             raise RuntimeError("Unable to reserve task ownership metadata")
     except HTTPException:
+        if concurrency_reserved:
+            await redis_client.zrem(active_key, task_id)
         if quota_reserved:
             await redis_client.decr(usage_key)
         raise
     except Exception:
+        if concurrency_reserved:
+            try:
+                await redis_client.zrem(active_key, task_id)
+            except Exception:
+                pass
         if quota_reserved:
             try:
                 await redis_client.decr(usage_key)
@@ -133,6 +203,7 @@ async def submit_docking(req: DockRequest, request: Request):
                 "smiles": req.smiles,
                 "pdb_id": req.pdb_id,
                 "exhaustiveness": req.exhaustiveness,
+                "tenant_id": tenant_id,
             },
             queue="docking",
             task_id=task_id,
@@ -141,6 +212,7 @@ async def submit_docking(req: DockRequest, request: Request):
         cleanup = Redis.from_url(settings.REDIS_URL, decode_responses=True)
         try:
             await cleanup.delete(task_owner_key(task_id))
+            await cleanup.zrem(active_key, task_id)
             await cleanup.decr(usage_key)
         except Exception:
             # Redis may also be unavailable during rollback; ownership metadata
@@ -166,9 +238,16 @@ async def get_daily_usage(request: Request):
     except ValueError:
         raise HTTPException(503, "Usage quota configuration is invalid") from None
     usage_day, _, reset_at = utc_day_window()
+    active_key = tenant_active_jobs_key(tenant_id)
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
     redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
     try:
         used = int(await redis_client.get(tenant_daily_usage_key(tenant_id, usage_day)) or 0)
+        metrics = await redis_client.hgetall(tenant_daily_metrics_key(tenant_id, usage_day))
+        await redis_client.zremrangebyscore(active_key, "-inf", now_epoch)
+        active_jobs = int(await redis_client.zcard(active_key))
+        concurrency_limit = tenant_concurrency_limit(tenant_id)
+        compute_price_cents = tenant_compute_price_cents(tenant_id)
     except Exception:
         raise HTTPException(503, "Usage metering service is unavailable") from None
     finally:
@@ -180,6 +259,16 @@ async def get_daily_usage(request: Request):
         "daily_limit": daily_limit,
         "remaining": max(0, daily_limit - used),
         "resets_at": reset_at.isoformat(),
+        "active_jobs": active_jobs,
+        "concurrent_job_limit": concurrency_limit,
+        "compute_seconds": int(metrics.get("compute_seconds", 0)),
+        "completed_jobs": int(metrics.get("completed_jobs", 0)),
+        "failed_jobs": int(metrics.get("failed_jobs", 0)),
+        "estimated_cost_cents": (
+            (int(metrics.get("compute_seconds", 0)) * compute_price_cents + 59) // 60
+        ),
+        "currency": "USD",
+        "pricing_note": "Estimate only; not an invoice or payment charge",
     }
 
 
