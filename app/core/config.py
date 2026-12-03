@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     # Prefer this over the legacy shared API_KEY for multi-customer deployments.
     TENANT_API_KEYS: str = ""
     JOB_OWNERSHIP_TTL_SECONDS: int = 604800
+    DEFAULT_DAILY_JOB_QUOTA: int = 25
+    TENANT_DAILY_JOB_QUOTAS: str = ""
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
