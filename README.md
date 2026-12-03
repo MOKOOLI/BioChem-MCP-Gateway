@@ -18,6 +18,7 @@ A full-stack platform connecting biochemical databases (Rhea, ChEBI, UniProt, PD
 ## 🚀 Quick Start
 
 cd docker
+cp .env.example .env  # edit .env and set a strong API_KEY
 docker compose up -d
 
 API Docs: http://localhost:8000/docs
