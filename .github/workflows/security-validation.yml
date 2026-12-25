@@ -36,10 +36,12 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.docker.txt
 
-      - name: Resolve full project dependency set
+      - name: Resolve Python project dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --dry-run --ignore-installed -r requirements.txt
+          # Vina is built in its dedicated worker image and needs system Boost libraries.
+          grep -v '^vina==' requirements.txt > /tmp/requirements-ci.txt
+          python -m pip install --dry-run --ignore-installed -r /tmp/requirements-ci.txt
 
       - name: Install API runtime dependencies
         run: python -m pip install -r requirements.docker.txt
