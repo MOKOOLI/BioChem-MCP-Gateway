@@ -53,4 +53,4 @@ jobs:
         run: python -m compileall -q app
 
       - name: Verify MCP discovery and safety annotations
-        run: python scripts/test_mcp_metadata.py
+        run: PYTHONPATH=. python scripts/test_mcp_metadata.py
