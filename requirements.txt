@@ -36,7 +36,6 @@ numpy==1.26.4
 opentelemetry-api==1.44.0
 opentelemetry-sdk==1.44.0
 opentelemetry-instrumentation-fastapi==0.65b0
-opentelemetry-exporter-jaeger==1.21.0
 prometheus-client==0.21.0
 langfuse==2.50.0
 
