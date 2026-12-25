@@ -20,8 +20,8 @@ meeko==0.5.0
 vina==1.2.5
 
 # --- Molecular Dynamics ---
-openmm==8.1.1
-pdbfixer==1.9
+openmm==8.2.0
+pdbfixer==1.12.0
 
 # --- Async & Queue ---
 celery==5.4.0
