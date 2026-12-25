@@ -1,5 +1,7 @@
 # 🧬 BioChem MCP Gateway
 
+[![M8ven Verified](https://m8ven.ai/badge/mcp/mokooli/biochem-mcp-gateway?variant=verified)](https://m8ven.ai/mcp/mokooli/biochem-mcp-gateway?s=readme&mp=tqlz40.l4G8wLhJSunxaM4uzpeBKU)
+
 A full-stack platform connecting biochemical databases (Rhea, ChEBI, UniProt, PDBe) to AI agents via the Model Context Protocol (MCP), with molecular docking capabilities.
 
 ## 🚀 Features
