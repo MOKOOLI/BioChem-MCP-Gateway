@@ -7,7 +7,7 @@ from typing import Any
 from loguru import logger
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import TextContent, Tool
+from mcp.types import TextContent, Tool, ToolAnnotations
 
 from app.mcp_server.schemas import ALL_TOOLS
 from app.mcp_server.tools.rhea_tools import handle_search_rhea_reactions
@@ -37,7 +37,22 @@ HANDLERS = {
 async def list_tools() -> list[Tool]:
     """Return all available tools."""
     return [
-        Tool(name=t["name"], description=t["description"], inputSchema=t["inputSchema"])
+        Tool(
+            name=t["name"],
+            description=t["description"],
+            inputSchema=t["inputSchema"],
+            annotations=ToolAnnotations(
+                readOnlyHint=True,
+                destructiveHint=False,
+                idempotentHint=True,
+                openWorldHint=t["name"] in {
+                    "search_rhea_reactions",
+                    "get_chebi_compound",
+                    "search_uniprot_by_ec",
+                    "get_structure",
+                },
+            ),
+        )
         for t in ALL_TOOLS
     ]
 
