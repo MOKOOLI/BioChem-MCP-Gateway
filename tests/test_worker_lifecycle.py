@@ -1,0 +1,119 @@
+"""Safe lifecycle tests for the Celery docking task; no chemistry or network work."""
+from app.core.security import tenant_active_jobs_key, tenant_daily_metrics_key
+from app.workers.docking_tasks import dock_ligand_task
+
+
+class RecordingRedis:
+    def __init__(self):
+        self.hash_updates = []
+        self.expirations = []
+        self.removals = []
+        self.closed = False
+
+    @classmethod
+    def from_url(cls, *args, **kwargs):
+        return cls()
+
+    def hincrby(self, key, field, amount):
+        self.hash_updates.append((key, field, amount))
+
+    def expire(self, key, seconds):
+        self.expirations.append((key, seconds))
+
+    def zrem(self, key, member):
+        self.removals.append((key, member))
+
+    def close(self):
+        self.closed = True
+
+
+def run_validation_failure(monkeypatch, *, smiles, pdb_id, tenant_id, task_id):
+    monkeypatch.setattr("app.workers.docking_tasks.redis.Redis", RecordingRedis)
+    # Capture the exact instance created by the task.
+    original_from_url = RecordingRedis.from_url.__func__
+
+    def make_client(cls, *args, **kwargs):
+        created = original_from_url(cls, *args, **kwargs)
+        clients.append(created)
+        return created
+
+    clients = []
+    monkeypatch.setattr(RecordingRedis, "from_url", classmethod(make_client))
+    dock_ligand_task.push_request(id=task_id)
+    try:
+        result = dock_ligand_task.run(
+            smiles=smiles,
+            pdb_id=pdb_id,
+            tenant_id=tenant_id,
+            usage_day="2026-12-26",
+        )
+    finally:
+        dock_ligand_task.pop_request()
+    return result, clients[0]
+
+
+def test_worker_validation_failure_records_failed_usage_and_releases_slot(monkeypatch):
+    tenant_id = "worker-tenant-a"
+    task_id = "worker-task-validation"
+    result, client = run_validation_failure(
+        monkeypatch,
+        smiles="CCO",
+        pdb_id="invalid",
+        tenant_id=tenant_id,
+        task_id=task_id,
+    )
+
+    metrics_key = tenant_daily_metrics_key(tenant_id, "2026-12-26")
+    assert result == {"status": "error", "error": "Invalid PDB accession"}
+    assert (metrics_key, "failed_jobs", 1) in client.hash_updates
+    assert (metrics_key, "compute_seconds", 1) in client.hash_updates
+    assert client.expirations == [(metrics_key, 90 * 24 * 60 * 60)]
+    assert client.removals == [(tenant_active_jobs_key(tenant_id), task_id)]
+    assert client.closed is True
+
+
+def test_worker_empty_smiles_still_runs_cleanup_without_loading_chemistry(monkeypatch):
+    tenant_id = "worker-tenant-b"
+    task_id = "worker-task-empty-smiles"
+    result, client = run_validation_failure(
+        monkeypatch,
+        smiles="",
+        pdb_id="1abc",
+        tenant_id=tenant_id,
+        task_id=task_id,
+    )
+
+    assert result == {"status": "error", "error": "SMILES input is empty or too long"}
+    assert (tenant_daily_metrics_key(tenant_id, "2026-12-26"), "failed_jobs", 1) in client.hash_updates
+    assert client.removals == [(tenant_active_jobs_key(tenant_id), task_id)]
+    assert client.closed is True
+
+
+def test_worker_metrics_failure_does_not_mask_task_result_or_skip_client_close(monkeypatch):
+    clients = []
+
+    class BrokenMetricsRedis(RecordingRedis):
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            client = cls()
+            clients.append(client)
+            return client
+
+        def hincrby(self, key, field, amount):
+            raise OSError("private redis connection detail")
+
+    monkeypatch.setattr("app.workers.docking_tasks.redis.Redis", BrokenMetricsRedis)
+    dock_ligand_task.push_request(id="worker-task-redis-down")
+    try:
+        result = dock_ligand_task.run(
+            smiles="CCO",
+            pdb_id="invalid",
+            tenant_id="worker-tenant-outage",
+            usage_day="2026-12-26",
+        )
+    finally:
+        dock_ligand_task.pop_request()
+
+    assert result == {"status": "error", "error": "Invalid PDB accession"}
+    assert len(clients) == 1
+    assert clients[0].closed is True
