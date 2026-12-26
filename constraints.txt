@@ -1,7 +1,7 @@
-# Pin starlette to keep fastapi happy
-starlette==0.38.6
-pydantic==2.9.2
-pydantic-core==2.23.4
-fastapi==0.115.0
-mcp>=1.28,<2
-sse-starlette==2.1.3
+# Keep FastAPI and its Starlette dependency resolver in sync.
+# FastAPI selects a compatible Starlette release; do not pin Starlette separately.
+fastapi==0.168.4
+python-multipart==0.0.37
+pydantic==2.11.0
+mcp>=1.30,<2
+sse-starlette==4.0.2
