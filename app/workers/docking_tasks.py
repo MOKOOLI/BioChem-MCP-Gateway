@@ -16,7 +16,6 @@ from app.core.security import (
     tenant_active_jobs_key,
     tenant_daily_metrics_key,
 )
-from app.workers.celery_app import celery_app
 
 
 MAX_RECEPTOR_BYTES = 100 * 1024 * 1024
@@ -61,8 +60,11 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8, te
                 with httpx.stream("GET", cif_url, timeout=60) as response:
                     response.raise_for_status()
                     content_length = response.headers.get("content-length")
-                    if content_length and int(content_length) > MAX_RECEPTOR_BYTES:
-                        raise ValueError("Receptor structure exceeds the configured download limit")
+                    if content_length is not None:
+                        if not content_length.isascii() or not content_length.isdigit():
+                            raise ValueError("Receptor structure Content-Length header is malformed")
+                        if int(content_length) > MAX_RECEPTOR_BYTES:
+                            raise ValueError("Receptor structure exceeds the configured download limit")
                     downloaded_bytes = 0
                     with open(receptor_cif, "wb") as file_obj:
                         for chunk in response.iter_bytes():
