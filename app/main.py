@@ -4,7 +4,7 @@ from loguru import logger
 
 from app.api.router import api_router
 from app.core.config import settings
-from app.core.security import parse_tenant_api_keys, resolve_api_principal
+from app.core.security import api_access_decision
 
 app = FastAPI(
     title=settings.APP_NAME,
@@ -21,24 +21,24 @@ app.include_router(api_router)
 async def require_api_key(request: Request, call_next):
     """Protect /api routes; leave platform health probes public."""
     if request.url.path.startswith("/api/"):
-        try:
-            tenant_keys = parse_tenant_api_keys(settings.TENANT_API_KEYS)
-        except ValueError:
-            logger.exception("Tenant API key configuration is invalid")
+        decision, principal = api_access_decision(
+            request.headers.get("X-API-Key"),
+            settings.TENANT_API_KEYS,
+            settings.API_KEY,
+            settings.APP_ENV,
+        )
+        if decision == "invalid_config":
+            logger.error("Tenant API key configuration is invalid")
             return JSONResponse(status_code=503, content={"detail": "API access configuration is invalid"})
-        if not tenant_keys and not settings.API_KEY:
-            if settings.APP_ENV == "production":
-                return JSONResponse(status_code=503, content={"detail": "API access is not configured"})
-        else:
-            principal = resolve_api_principal(
-                request.headers.get("X-API-Key"), tenant_keys, settings.API_KEY
+        if decision == "not_configured":
+            return JSONResponse(status_code=503, content={"detail": "API access is not configured"})
+        if decision == "unauthorized":
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Valid X-API-Key header required"},
+                headers={"WWW-Authenticate": "ApiKey"},
             )
-            if principal is None:
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Valid X-API-Key header required"},
-                    headers={"WWW-Authenticate": "ApiKey"},
-                )
+        if decision == "authenticated":
             request.state.tenant_id = principal
     return await call_next(request)
 
