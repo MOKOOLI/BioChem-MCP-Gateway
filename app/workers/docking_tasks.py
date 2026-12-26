@@ -16,6 +16,7 @@ from app.core.security import (
     tenant_active_jobs_key,
     tenant_daily_metrics_key,
 )
+from app.workers.celery_app import celery_app
 
 
 MAX_RECEPTOR_BYTES = 100 * 1024 * 1024
