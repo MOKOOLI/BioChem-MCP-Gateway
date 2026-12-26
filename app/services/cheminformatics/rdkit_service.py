@@ -36,12 +36,13 @@ class RDKitService:
     @staticmethod
     def parse_smiles(smiles: str) -> Chem.Mol | None:
         """Parse SMILES to RDKit Mol object. Returns None if invalid."""
-        if not smiles:
+        if not smiles or len(smiles) > 4096:
             return None
-        mol = Chem.MolFromSmiles(smiles)
-        if mol is None:
-            logger.warning(f"Invalid SMILES: {smiles}")
-        return mol
+        try:
+            return Chem.MolFromSmiles(smiles)
+        except Exception:
+            logger.warning("RDKit could not parse a submitted molecular structure")
+            return None
 
     @classmethod
     def compute_drug_likeness(cls, smiles: str) -> DrugLikeness | None:

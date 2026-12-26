@@ -21,6 +21,7 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/2
       - APP_ENV=production
       - DEBUG=false
+      - API_KEY=${API_KEY:?Set API_KEY in docker/.env}
     depends_on:
       redis:
         condition: service_healthy
