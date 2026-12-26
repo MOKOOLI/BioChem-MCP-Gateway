@@ -1,4 +1,5 @@
 """Run the production Lua reservation scripts against a real Redis service."""
+import asyncio
 import os
 import uuid
 from types import SimpleNamespace
@@ -132,8 +133,7 @@ async def test_task_owner_fails_closed_for_missing_or_expired_metadata(redis_cli
     assert missing.value.status_code == 404
 
     await redis_client.set(task_owner_key(task_id), "lab-a", ex=1)
-    await redis_client.expire(task_owner_key(task_id), 1)
-    await redis_client.delete(task_owner_key(task_id))
+    await asyncio.sleep(1.1)
 
     with pytest.raises(HTTPException) as expired:
         await verify_task_owner(task_id, request)
