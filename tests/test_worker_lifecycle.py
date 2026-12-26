@@ -174,3 +174,105 @@ def test_worker_subprocess_timeout_is_sanitized_and_releases_slot(monkeypatch):
     assert (metrics_key, "failed_jobs", 1) in clients[0].hash_updates
     assert clients[0].removals == [(tenant_active_jobs_key(tenant_id), task_id)]
     assert clients[0].closed is True
+
+
+def test_worker_receptor_network_failure_is_sanitized_and_releases_slot(monkeypatch):
+    import httpx
+
+    import app.workers.docking_tasks as worker_module
+
+    clients = []
+
+    class CapturingRedis(RecordingRedis):
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            client = cls()
+            clients.append(client)
+            return client
+
+    monkeypatch.setattr(worker_module.redis, "Redis", CapturingRedis)
+
+    def fail_stream(*args, **kwargs):
+        raise httpx.ConnectError("private endpoint and socket details")
+
+    monkeypatch.setattr(worker_module.httpx, "stream", fail_stream)
+    task_id = "worker-task-network-failure"
+    tenant_id = "worker-tenant-network-failure"
+    dock_ligand_task.push_request(id=task_id)
+    try:
+        result = dock_ligand_task.run(
+            smiles="CCO",
+            pdb_id="1abc",
+            tenant_id=tenant_id,
+            usage_day="2026-12-26",
+        )
+    finally:
+        dock_ligand_task.pop_request()
+
+    assert result == {"status": "error", "error": "Docking task failed unexpectedly"}
+    assert len(clients) == 1
+    metrics_key = tenant_daily_metrics_key(tenant_id, "2026-12-26")
+    assert (metrics_key, "failed_jobs", 1) in clients[0].hash_updates
+    assert clients[0].removals == [(tenant_active_jobs_key(tenant_id), task_id)]
+    assert clients[0].closed is True
+
+
+def test_worker_subprocess_failure_is_sanitized_and_releases_slot(monkeypatch):
+    import subprocess
+
+    import app.workers.docking_tasks as worker_module
+
+    clients = []
+
+    class CapturingRedis(RecordingRedis):
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            client = cls()
+            clients.append(client)
+            return client
+
+    class FakeStreamResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self):
+            yield b"mock receptor data"
+
+    monkeypatch.setattr(worker_module.redis, "Redis", CapturingRedis)
+    monkeypatch.setattr(worker_module.httpx, "stream", lambda *args, **kwargs: FakeStreamResponse())
+
+    def fail_subprocess(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            returncode=2,
+            cmd="mock-obabel",
+            stderr="private command output and filesystem paths",
+        )
+
+    monkeypatch.setattr(worker_module.subprocess, "run", fail_subprocess)
+    task_id = "worker-task-subprocess-failure"
+    tenant_id = "worker-tenant-subprocess-failure"
+    dock_ligand_task.push_request(id=task_id)
+    try:
+        result = dock_ligand_task.run(
+            smiles="CCO",
+            pdb_id="1abc",
+            tenant_id=tenant_id,
+            usage_day="2026-12-26",
+        )
+    finally:
+        dock_ligand_task.pop_request()
+
+    assert result == {"status": "error", "error": "Docking preparation failed"}
+    assert len(clients) == 1
+    metrics_key = tenant_daily_metrics_key(tenant_id, "2026-12-26")
+    assert (metrics_key, "failed_jobs", 1) in clients[0].hash_updates
+    assert clients[0].removals == [(tenant_active_jobs_key(tenant_id), task_id)]
+    assert clients[0].closed is True
