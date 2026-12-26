@@ -12,15 +12,32 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      REDIS_URL: redis://localhost:6379/15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
-      - name: Install focused API test dependencies
-        run: python -m pip install --upgrade pip pytest fastapi==0.168.4 httpx==0.27.2
+      - name: Install focused API and Redis test dependencies
+        run: >-
+          python -m pip install --upgrade pip
+          pytest pytest-asyncio
+          fastapi==0.168.4 httpx==0.27.2
+          pydantic-settings==2.5.2
+          celery==5.4.0 redis==5.1.0
       - name: Compile application modules
         run: python -m compileall -q app
-      - name: Run security and HTTP authentication tests
+      - name: Run security, HTTP authentication, and Redis integration tests
         run: python -m pytest -q tests/
