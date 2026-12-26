@@ -8,9 +8,6 @@ from pathlib import Path
 
 import httpx
 from loguru import logger
-from rdkit import Chem
-from rdkit.Chem import AllChem
-from meeko import MoleculePreparation, PDBQTWriterLegacy
 
 from app.core.config import settings
 from app.core.security import (
@@ -90,6 +87,10 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8, te
                                 target.write(line)
     
                 self.update_state(state="PROGRESS", meta={"step": "prepare_ligand"})
+                from rdkit import Chem
+                from rdkit.Chem import AllChem
+                from meeko import MoleculePreparation, PDBQTWriterLegacy
+
                 mol = Chem.MolFromSmiles(smiles)
                 if mol is None:
                     return {"status": "error", "error": "Invalid or unsupported SMILES input"}
