@@ -14,6 +14,8 @@ from app.api.routes.docking import (
     RESERVE_CONCURRENT_JOB_LUA,
     RESERVE_DAILY_JOB_LUA,
     verify_task_owner,
+    get_docking_status,
+    stream_docking_status,
 )
 from app.core.config import settings
 from app.core.security import task_owner_key, tenant_active_jobs_key, tenant_daily_usage_key
@@ -162,3 +164,55 @@ async def test_task_owner_returns_service_unavailable_when_redis_fails(monkeypat
 
     assert exc.value.status_code == 503
     assert exc.value.detail == "Task ownership service is unavailable"
+
+
+
+@pytest.mark.asyncio
+async def test_status_route_rejects_another_tenant_before_reading_celery(
+    redis_client, monkeypatch
+):
+    task_id = str(uuid.uuid4())
+    await redis_client.set(task_owner_key(task_id), "lab-a", ex=3600)
+
+    def unexpected_async_result(*args, **kwargs):
+        raise AssertionError("Celery result must not be read for a different tenant")
+
+    monkeypatch.setattr("app.api.routes.docking.AsyncResult", unexpected_async_result)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id="lab-b"))
+
+    with pytest.raises(HTTPException) as exc:
+        await get_docking_status(task_id, request)
+
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_status_route_reads_celery_only_after_owner_check(redis_client, monkeypatch):
+    task_id = str(uuid.uuid4())
+    await redis_client.set(task_owner_key(task_id), "lab-a", ex=3600)
+
+    class PendingTask:
+        state = "PENDING"
+
+    def fake_async_result(received_id, app):
+        assert received_id == task_id
+        return PendingTask()
+
+    monkeypatch.setattr("app.api.routes.docking.AsyncResult", fake_async_result)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id="lab-a"))
+
+    response = await get_docking_status(task_id, request)
+
+    assert response == {"task_id": task_id, "state": "PENDING", "message": "Task is queued"}
+
+
+@pytest.mark.asyncio
+async def test_sse_route_rejects_another_tenant_before_stream_creation(redis_client):
+    task_id = str(uuid.uuid4())
+    await redis_client.set(task_owner_key(task_id), "lab-a", ex=3600)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id="lab-b"))
+
+    with pytest.raises(HTTPException) as exc:
+        await stream_docking_status(task_id, request)
+
+    assert exc.value.status_code == 404
