@@ -392,3 +392,60 @@ def test_worker_stops_streaming_receptor_after_download_limit_and_releases_slot(
     assert (metrics_key, "failed_jobs", 1) in clients[0].hash_updates
     assert clients[0].removals == [(tenant_active_jobs_key(tenant_id), task_id)]
     assert clients[0].closed is True
+
+
+
+def test_worker_rejects_empty_receptor_download_and_releases_slot(monkeypatch):
+    import app.workers.docking_tasks as worker_module
+
+    clients = []
+
+    class CapturingRedis(RecordingRedis):
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            client = cls()
+            clients.append(client)
+            return client
+
+    class EmptyStreamResponse:
+        headers = {"content-length": "0"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self):
+            return iter(())
+
+    monkeypatch.setattr(worker_module.redis, "Redis", CapturingRedis)
+    monkeypatch.setattr(worker_module.httpx, "stream", lambda *args, **kwargs: EmptyStreamResponse())
+    monkeypatch.setattr(
+        worker_module.subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("subprocess must not run")),
+    )
+
+    task_id = "worker-task-empty-receptor"
+    tenant_id = "worker-tenant-empty-receptor"
+    dock_ligand_task.push_request(id=task_id)
+    try:
+        result = dock_ligand_task.run(
+            smiles="CCO",
+            pdb_id="1abc",
+            tenant_id=tenant_id,
+            usage_day="2026-12-26",
+        )
+    finally:
+        dock_ligand_task.pop_request()
+
+    assert result == {"status": "error", "error": "Docking task failed unexpectedly"}
+    assert len(clients) == 1
+    metrics_key = tenant_daily_metrics_key(tenant_id, "2026-12-26")
+    assert (metrics_key, "failed_jobs", 1) in clients[0].hash_updates
+    assert clients[0].removals == [(tenant_active_jobs_key(tenant_id), task_id)]
+    assert clients[0].closed is True
