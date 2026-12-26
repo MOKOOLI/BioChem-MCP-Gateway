@@ -267,7 +267,10 @@ async def test_submit_queue_failure_rolls_back_owner_quota_and_concurrency(
     monkeypatch.setattr(settings, "DEFAULT_MAX_CONCURRENT_JOBS", 2)
     monkeypatch.setattr(settings, "JOB_OWNERSHIP_TTL_SECONDS", 3600)
 
+    attempted = {}
+
     def fail_send_task(*args, **kwargs):
+        attempted.update(kwargs)
         raise OSError("private broker connection detail")
 
     monkeypatch.setattr("app.api.routes.docking.celery_app.send_task", fail_send_task)
@@ -283,7 +286,8 @@ async def test_submit_queue_failure_rolls_back_owner_quota_and_concurrency(
     day, _, _ = utc_day_window()
     assert await redis_client.get(tenant_daily_usage_key(tenant_id, day)) == "0"
     assert await redis_client.zcard(tenant_active_jobs_key(tenant_id)) == 0
-    assert await redis_client.keys(f"*{tenant_id}*") == []
+    assert attempted["task_id"]
+    assert await redis_client.get(task_owner_key(attempted["task_id"])) is None
 
 
 @pytest.mark.asyncio
