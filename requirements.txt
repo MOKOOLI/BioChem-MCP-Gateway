@@ -35,7 +35,7 @@ numpy==1.26.4
 # --- Observability ---
 opentelemetry-api==1.45.2
 opentelemetry-sdk==1.45.2
-opentelemetry-instrumentation-fastapi==0.65b0
+opentelemetry-instrumentation-fastapi==0.66b2
 prometheus-client==0.21.0
 langfuse==2.50.0
 
