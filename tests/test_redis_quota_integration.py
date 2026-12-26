@@ -138,3 +138,27 @@ async def test_task_owner_fails_closed_for_missing_or_expired_metadata(redis_cli
     with pytest.raises(HTTPException) as expired:
         await verify_task_owner(task_id, request)
     assert expired.value.status_code == 404
+
+
+
+@pytest.mark.asyncio
+async def test_task_owner_returns_service_unavailable_when_redis_fails(monkeypatch):
+    class BrokenRedis:
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            return cls()
+
+        async def get(self, key):
+            raise OSError("private redis connection detail")
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("app.api.routes.docking.Redis", BrokenRedis)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id="lab-a"))
+
+    with pytest.raises(HTTPException) as exc:
+        await verify_task_owner(str(uuid.uuid4()), request)
+
+    assert exc.value.status_code == 503
+    assert exc.value.detail == "Task ownership service is unavailable"
