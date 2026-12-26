@@ -70,6 +70,8 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8, te
                             if downloaded_bytes > MAX_RECEPTOR_BYTES:
                                 raise ValueError("Receptor structure exceeds the configured download limit")
                             file_obj.write(chunk)
+                    if downloaded_bytes == 0:
+                        raise ValueError("Receptor structure download was empty")
     
                 self.update_state(state="PROGRESS", meta={"step": "convert_receptor"})
                 subprocess.run(
