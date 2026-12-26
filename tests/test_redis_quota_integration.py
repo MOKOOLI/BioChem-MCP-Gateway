@@ -16,9 +16,16 @@ from app.api.routes.docking import (
     verify_task_owner,
     get_docking_status,
     stream_docking_status,
+    submit_docking,
+    DockRequest,
+    utc_day_window,
 )
 from app.core.config import settings
-from app.core.security import task_owner_key, tenant_active_jobs_key, tenant_daily_usage_key
+from app.core.security import (
+    task_owner_key,
+    tenant_active_jobs_key,
+    tenant_daily_usage_key,
+)
 
 
 @pytest_asyncio.fixture
@@ -216,3 +223,85 @@ async def test_sse_route_rejects_another_tenant_before_stream_creation(redis_cli
         await stream_docking_status(task_id, request)
 
     assert exc.value.status_code == 404
+
+
+
+@pytest.mark.asyncio
+async def test_submit_reserves_tenant_usage_and_owner_before_queueing(
+    redis_client, monkeypatch
+):
+    tenant_id = "lab-submit-success"
+    monkeypatch.setattr(settings, "DEFAULT_DAILY_JOB_QUOTA", 3)
+    monkeypatch.setattr(settings, "DEFAULT_MAX_CONCURRENT_JOBS", 2)
+    monkeypatch.setattr(settings, "JOB_OWNERSHIP_TTL_SECONDS", 3600)
+    queued = {}
+
+    def fake_send_task(name, kwargs, queue, task_id):
+        queued.update(name=name, kwargs=kwargs, queue=queue, task_id=task_id)
+
+    monkeypatch.setattr("app.api.routes.docking.celery_app.send_task", fake_send_task)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id=tenant_id))
+    response = await submit_docking(
+        DockRequest(smiles="CCO", pdb_id="1abc", exhaustiveness=4), request
+    )
+
+    assert response.status == "submitted"
+    assert queued["name"] == "dock_ligand"
+    assert queued["queue"] == "docking"
+    assert queued["kwargs"]["tenant_id"] == tenant_id
+    assert queued["kwargs"]["smiles"] == "CCO"
+    assert response.task_id == queued["task_id"]
+    assert await redis_client.get(task_owner_key(response.task_id)) == tenant_id
+
+    day, _, _ = utc_day_window()
+    assert await redis_client.get(tenant_daily_usage_key(tenant_id, day)) == "1"
+    assert await redis_client.zscore(tenant_active_jobs_key(tenant_id), response.task_id) is not None
+
+
+@pytest.mark.asyncio
+async def test_submit_queue_failure_rolls_back_owner_quota_and_concurrency(
+    redis_client, monkeypatch
+):
+    tenant_id = "lab-submit-rollback"
+    monkeypatch.setattr(settings, "DEFAULT_DAILY_JOB_QUOTA", 3)
+    monkeypatch.setattr(settings, "DEFAULT_MAX_CONCURRENT_JOBS", 2)
+    monkeypatch.setattr(settings, "JOB_OWNERSHIP_TTL_SECONDS", 3600)
+
+    def fail_send_task(*args, **kwargs):
+        raise OSError("private broker connection detail")
+
+    monkeypatch.setattr("app.api.routes.docking.celery_app.send_task", fail_send_task)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id=tenant_id))
+
+    with pytest.raises(HTTPException) as exc:
+        await submit_docking(
+            DockRequest(smiles="CCO", pdb_id="1abc", exhaustiveness=4), request
+        )
+
+    assert exc.value.status_code == 503
+    assert exc.value.detail == "Docking queue is unavailable"
+    day, _, _ = utc_day_window()
+    assert await redis_client.get(tenant_daily_usage_key(tenant_id, day)) == "0"
+    assert await redis_client.zcard(tenant_active_jobs_key(tenant_id)) == 0
+    assert await redis_client.keys(f"*{tenant_id}*") == []
+
+
+@pytest.mark.asyncio
+async def test_submit_rejects_daily_quota_without_overcounting(redis_client, monkeypatch):
+    tenant_id = "lab-submit-quota"
+    monkeypatch.setattr(settings, "DEFAULT_DAILY_JOB_QUOTA", 1)
+    monkeypatch.setattr(settings, "DEFAULT_MAX_CONCURRENT_JOBS", 2)
+    day, _, _ = utc_day_window()
+    usage_key = tenant_daily_usage_key(tenant_id, day)
+    await redis_client.set(usage_key, 1, ex=3600)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id=tenant_id))
+
+    with pytest.raises(HTTPException) as exc:
+        await submit_docking(
+            DockRequest(smiles="CCO", pdb_id="1abc", exhaustiveness=4), request
+        )
+
+    assert exc.value.status_code == 429
+    assert exc.value.detail["error"] == "daily_job_quota_exceeded"
+    assert await redis_client.get(usage_key) == "1"
+    assert await redis_client.zcard(tenant_active_jobs_key(tenant_id)) == 0
