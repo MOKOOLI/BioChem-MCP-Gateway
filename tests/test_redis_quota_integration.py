@@ -309,3 +309,59 @@ async def test_submit_rejects_daily_quota_without_overcounting(redis_client, mon
     assert exc.value.detail["error"] == "daily_job_quota_exceeded"
     assert await redis_client.get(usage_key) == "1"
     assert await redis_client.zcard(tenant_active_jobs_key(tenant_id)) == 0
+
+
+
+@pytest.mark.asyncio
+async def test_submit_concurrency_rejection_reverses_daily_reservation(
+    redis_client, monkeypatch
+):
+    tenant_id = "lab-submit-concurrency"
+    monkeypatch.setattr(settings, "DEFAULT_DAILY_JOB_QUOTA", 5)
+    monkeypatch.setattr(settings, "DEFAULT_MAX_CONCURRENT_JOBS", 1)
+    day, _, _ = utc_day_window()
+    usage_key = tenant_daily_usage_key(tenant_id, day)
+    active_key = tenant_active_jobs_key(tenant_id)
+    await redis_client.zadd(active_key, {"already-running": 4_000_000_000})
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id=tenant_id))
+
+    def unexpected_enqueue(*args, **kwargs):
+        raise AssertionError("A rejected request must never be enqueued")
+
+    monkeypatch.setattr("app.api.routes.docking.celery_app.send_task", unexpected_enqueue)
+
+    with pytest.raises(HTTPException) as exc:
+        await submit_docking(
+            DockRequest(smiles="CCO", pdb_id="1abc", exhaustiveness=4), request
+        )
+
+    assert exc.value.status_code == 429
+    assert exc.value.detail["error"] == "concurrent_job_limit_exceeded"
+    assert await redis_client.get(usage_key) == "0"
+    assert await redis_client.zcard(active_key) == 1
+
+
+@pytest.mark.asyncio
+async def test_submit_returns_sanitized_503_when_redis_is_unavailable(monkeypatch):
+    class BrokenRedis:
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            return cls()
+
+        async def eval(self, *args, **kwargs):
+            raise OSError("private redis connection detail")
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("app.api.routes.docking.Redis", BrokenRedis)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id="lab-submit-redis-down"))
+
+    with pytest.raises(HTTPException) as exc:
+        await submit_docking(
+            DockRequest(smiles="CCO", pdb_id="1abc", exhaustiveness=4), request
+        )
+
+    assert exc.value.status_code == 503
+    assert exc.value.detail == "Usage and task ownership service is unavailable"
+    assert "private redis connection detail" not in str(exc.value.detail)
