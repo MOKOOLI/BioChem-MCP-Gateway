@@ -1,4 +1,6 @@
 """Malformed receptor response metadata must fail closed and clean up safely."""
+import pytest
+
 from app.core.security import tenant_active_jobs_key, tenant_daily_metrics_key
 from app.workers.docking_tasks import dock_ligand_task
 
@@ -26,7 +28,13 @@ class RecordingRedis:
         self.closed = True
 
 
-def test_worker_rejects_malformed_content_length_and_releases_slot(monkeypatch):
+@pytest.mark.parametrize(
+    "content_length",
+    ["not-a-number", "-1", "+1", " 1", "1 ", "١"],
+)
+def test_worker_rejects_malformed_content_length_and_releases_slot(
+    monkeypatch, content_length
+):
     import app.workers.docking_tasks as worker_module
 
     clients = []
@@ -39,7 +47,7 @@ def test_worker_rejects_malformed_content_length_and_releases_slot(monkeypatch):
             return client
 
     class MalformedHeaderResponse:
-        headers = {"content-length": "not-a-number"}
+        headers = {"content-length": content_length}
 
         def __enter__(self):
             return self
