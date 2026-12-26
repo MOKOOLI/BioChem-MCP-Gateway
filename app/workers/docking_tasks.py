@@ -181,7 +181,7 @@ def dock_ligand_task(self, smiles: str, pdb_id: str, exhaustiveness: int = 8, te
     
         except subprocess.TimeoutExpired:
             logger.warning("Docking subprocess exceeded its execution time limit")
-            return {"status": "error", "error": "Docking preparation timed out"}
+            return {"status": "error", "error": "Docking execution timed out"}
         except subprocess.CalledProcessError:
             logger.exception("Docking failed during a subprocess step")
             return {"status": "error", "error": "Docking preparation failed"}
