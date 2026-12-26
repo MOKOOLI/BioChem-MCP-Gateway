@@ -132,3 +132,51 @@ def test_tenant_compute_metrics_and_active_job_keys_are_isolated():
     assert tenant_daily_metrics_key("lab-a", "2026-12-03") == (
         "biochem:usage:metrics:lab-a:2026-12-03"
     )
+
+
+def test_api_access_policy_fails_closed_in_production_without_credentials():
+    from app.core.security import api_access_decision
+
+    assert api_access_decision(None, "", "", "production") == ("not_configured", None)
+    assert api_access_decision(None, "", "", "development") == ("allow_unconfigured", None)
+
+
+def test_api_access_policy_rejects_invalid_tenant_configuration():
+    from app.core.security import api_access_decision
+
+    assert api_access_decision("x" * 40, "not-json", "", "production") == (
+        "invalid_config",
+        None,
+    )
+
+
+def test_api_access_policy_requires_valid_key_and_resolves_tenant():
+    from app.core.security import api_access_decision
+
+    tenant_keys = '{"lab-a":"' + "a" * 40 + '"}'
+    assert api_access_decision(None, tenant_keys, "", "production") == (
+        "unauthorized",
+        None,
+    )
+    assert api_access_decision("wrong", tenant_keys, "", "production") == (
+        "unauthorized",
+        None,
+    )
+    assert api_access_decision("a" * 40, tenant_keys, "", "production") == (
+        "authenticated",
+        "lab-a",
+    )
+
+
+def test_api_access_policy_disables_legacy_key_fallback_with_tenant_keys():
+    from app.core.security import api_access_decision
+
+    tenant_keys = '{"lab-a":"' + "a" * 40 + '"}'
+    assert api_access_decision("legacy-secret", tenant_keys, "legacy-secret", "production") == (
+        "unauthorized",
+        None,
+    )
+    assert api_access_decision("legacy-secret", "", "legacy-secret", "production") == (
+        "authenticated",
+        "_legacy_shared",
+    )

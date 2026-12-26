@@ -115,3 +115,30 @@ def is_valid_pdb_id(value: str) -> bool:
 def is_valid_exhaustiveness(value: int) -> bool:
     """Keep docking resource use within a documented bounded range."""
     return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 32
+
+
+def api_access_decision(
+    candidate: str | None,
+    raw_tenant_keys: str,
+    legacy_key: str,
+    app_env: str,
+) -> tuple[str, str | None]:
+    """Return an explicit API access decision and authenticated principal.
+
+    Decisions are: authenticated, unauthorized, invalid_config,
+    not_configured, or allow_unconfigured (development only).
+    """
+    try:
+        tenant_keys = parse_tenant_api_keys(raw_tenant_keys)
+    except ValueError:
+        return "invalid_config", None
+
+    if not tenant_keys and not legacy_key:
+        if app_env == "production":
+            return "not_configured", None
+        return "allow_unconfigured", None
+
+    principal = resolve_api_principal(candidate, tenant_keys, legacy_key)
+    if principal is None:
+        return "unauthorized", None
+    return "authenticated", principal
