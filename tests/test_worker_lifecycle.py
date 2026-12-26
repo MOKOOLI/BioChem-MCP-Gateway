@@ -276,3 +276,119 @@ def test_worker_subprocess_failure_is_sanitized_and_releases_slot(monkeypatch):
     assert (metrics_key, "failed_jobs", 1) in clients[0].hash_updates
     assert clients[0].removals == [(tenant_active_jobs_key(tenant_id), task_id)]
     assert clients[0].closed is True
+
+
+
+def test_worker_rejects_receptor_from_oversized_content_length_and_releases_slot(monkeypatch):
+    import app.workers.docking_tasks as worker_module
+
+    clients = []
+
+    class CapturingRedis(RecordingRedis):
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            client = cls()
+            clients.append(client)
+            return client
+
+    class OversizedHeaderResponse:
+        headers = {"content-length": "9"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self):
+            raise AssertionError("body must not be read when Content-Length exceeds the limit")
+
+    monkeypatch.setattr(worker_module, "MAX_RECEPTOR_BYTES", 8)
+    monkeypatch.setattr(worker_module.redis, "Redis", CapturingRedis)
+    monkeypatch.setattr(worker_module.httpx, "stream", lambda *args, **kwargs: OversizedHeaderResponse())
+    monkeypatch.setattr(
+        worker_module.subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("subprocess must not run")),
+    )
+
+    task_id = "worker-task-large-content-length"
+    tenant_id = "worker-tenant-large-content-length"
+    dock_ligand_task.push_request(id=task_id)
+    try:
+        result = dock_ligand_task.run(
+            smiles="CCO",
+            pdb_id="1abc",
+            tenant_id=tenant_id,
+            usage_day="2026-12-26",
+        )
+    finally:
+        dock_ligand_task.pop_request()
+
+    assert result == {"status": "error", "error": "Docking task failed unexpectedly"}
+    assert len(clients) == 1
+    metrics_key = tenant_daily_metrics_key(tenant_id, "2026-12-26")
+    assert (metrics_key, "failed_jobs", 1) in clients[0].hash_updates
+    assert clients[0].removals == [(tenant_active_jobs_key(tenant_id), task_id)]
+    assert clients[0].closed is True
+
+
+def test_worker_stops_streaming_receptor_after_download_limit_and_releases_slot(monkeypatch):
+    import app.workers.docking_tasks as worker_module
+
+    clients = []
+
+    class CapturingRedis(RecordingRedis):
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            client = cls()
+            clients.append(client)
+            return client
+
+    class OversizedStreamResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self):
+            yield b"123456"
+            yield b"789"
+
+    monkeypatch.setattr(worker_module, "MAX_RECEPTOR_BYTES", 8)
+    monkeypatch.setattr(worker_module.redis, "Redis", CapturingRedis)
+    monkeypatch.setattr(worker_module.httpx, "stream", lambda *args, **kwargs: OversizedStreamResponse())
+    monkeypatch.setattr(
+        worker_module.subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("subprocess must not run")),
+    )
+
+    task_id = "worker-task-stream-size-limit"
+    tenant_id = "worker-tenant-stream-size-limit"
+    dock_ligand_task.push_request(id=task_id)
+    try:
+        result = dock_ligand_task.run(
+            smiles="CCO",
+            pdb_id="1abc",
+            tenant_id=tenant_id,
+            usage_day="2026-12-26",
+        )
+    finally:
+        dock_ligand_task.pop_request()
+
+    assert result == {"status": "error", "error": "Docking task failed unexpectedly"}
+    assert len(clients) == 1
+    metrics_key = tenant_daily_metrics_key(tenant_id, "2026-12-26")
+    assert (metrics_key, "failed_jobs", 1) in clients[0].hash_updates
+    assert clients[0].removals == [(tenant_active_jobs_key(tenant_id), task_id)]
+    assert clients[0].closed is True
