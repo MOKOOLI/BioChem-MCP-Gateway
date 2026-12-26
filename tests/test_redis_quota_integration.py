@@ -1,6 +1,9 @@
 """Run the production Lua reservation scripts against a real Redis service."""
 import os
 import uuid
+from types import SimpleNamespace
+
+from fastapi import HTTPException
 
 import pytest
 import pytest_asyncio
@@ -9,14 +12,18 @@ from redis.asyncio import Redis
 from app.api.routes.docking import (
     RESERVE_CONCURRENT_JOB_LUA,
     RESERVE_DAILY_JOB_LUA,
+    verify_task_owner,
 )
-from app.core.security import tenant_active_jobs_key, tenant_daily_usage_key
+from app.core.config import settings
+from app.core.security import task_owner_key, tenant_active_jobs_key, tenant_daily_usage_key
 
 
 @pytest_asyncio.fixture
-async def redis_client():
+async def redis_client(monkeypatch):
+    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/15")
+    monkeypatch.setattr(settings, "REDIS_URL", redis_url)
     client = Redis.from_url(
-        os.getenv("REDIS_URL", "redis://localhost:6379/15"),
+        redis_url,
         decode_responses=True,
     )
     await client.flushdb()
@@ -98,3 +105,36 @@ async def test_daily_and_concurrency_counters_are_isolated_by_tenant(redis_clien
     assert await redis_client.get(tenant_b_daily) is None
     assert await redis_client.zcard(tenant_a_active) == 1
     assert await redis_client.zcard(tenant_b_active) == 0
+
+
+@pytest.mark.asyncio
+async def test_task_owner_allows_only_the_submitting_tenant(redis_client):
+    task_id = str(uuid.uuid4())
+    await redis_client.set(task_owner_key(task_id), "lab-a", ex=3600)
+
+    await verify_task_owner(task_id, SimpleNamespace(state=SimpleNamespace(tenant_id="lab-a")))
+
+    with pytest.raises(HTTPException) as exc:
+        await verify_task_owner(
+            task_id, SimpleNamespace(state=SimpleNamespace(tenant_id="lab-b"))
+        )
+    assert exc.value.status_code == 404
+    assert exc.value.detail == "Docking task not found"
+
+
+@pytest.mark.asyncio
+async def test_task_owner_fails_closed_for_missing_or_expired_metadata(redis_client):
+    task_id = str(uuid.uuid4())
+    request = SimpleNamespace(state=SimpleNamespace(tenant_id="lab-a"))
+
+    with pytest.raises(HTTPException) as missing:
+        await verify_task_owner(task_id, request)
+    assert missing.value.status_code == 404
+
+    await redis_client.set(task_owner_key(task_id), "lab-a", ex=1)
+    await redis_client.expire(task_owner_key(task_id), 1)
+    await redis_client.delete(task_owner_key(task_id))
+
+    with pytest.raises(HTTPException) as expired:
+        await verify_task_owner(task_id, request)
+    assert expired.value.status_code == 404
