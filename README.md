@@ -4,88 +4,99 @@
 
 A full-stack platform connecting biochemical databases (Rhea, ChEBI, UniProt, PDBe) to AI agents via the Model Context Protocol (MCP), with molecular docking capabilities.
 
-## 🚀 Features
-- **4 Biochemical Databases:** Rhea, ChEBI, UniProt, PDBe.
-- **Cheminformatics:** RDKit (Lipinski, similarity).
-- **Molecular Docking:** AutoDock Vina with async Celery tasks.
-- **MCP Server:** 6 tools exposed to LLMs.
-- **REST API:** FastAPI + SSE.
-- **Fully Dockerized.**
+## Features
+- **Biochemical databases:** Rhea, ChEBI, UniProt and PDBe.
+- **Cheminformatics:** RDKit-based descriptors and similarity utilities.
+- **Molecular docking:** asynchronous AutoDock Vina jobs through Celery.
+- **MCP server:** six tools exposed to trusted MCP clients.
+- **REST API:** FastAPI endpoints and server-sent events (SSE).
+- **Deployment:** Docker Compose.
 
-## 🛠 Tech Stack
-- Python 3.11, FastAPI, Celery, Redis
-- RDKit, Meeko, AutoDock Vina
-- Docker, Docker Compose
+## Tech stack
+Python 3.11, FastAPI, Celery, Redis, RDKit, Meeko, AutoDock Vina and Docker Compose.
 
-## 🚀 Quick Start
+## Quick start (local Docker Compose)
 
-cd docker
-cp .env.example .env  # edit .env and set a strong API_KEY
-docker compose up -d
-
-API Docs: http://localhost:8000/docs
-
-## 🧪 Example Docking
-
-curl -X POST "http://localhost:8000/api/docking/submit" -H "Content-Type: application/json" -d "{\"smiles\":\"COc1cc2ncnc(Nc3ccc(F)c(Cl)c3)c2cc1OCCCN1CCOCC1\",\"pdb_id\":\"4i22\",\"exhaustiveness\":8}"
-
-## API security baseline
-
-The REST API requires the `X-API-Key` header whenever `API_KEY` is configured. Production mode refuses to start without this secret; the health endpoints remain public for platform probes. API documentation routes are disabled in production. Molecular inputs are length-bounded, docking PDB accessions and exhaustiveness are validated, and submitted structures/search parameters are not written to application logs.
-
-For Docker Compose, copy `docker/.env.example` to `docker/.env` and replace the placeholder with a long random secret before starting the stack. Send the key in the `X-API-Key` header:
+From the repository root:
 
 ```bash
-curl -H "X-API-Key: $API_KEY" http://localhost:8000/api/rhea/search?q=glucose
+cp docker/.env.example docker/.env
+# Edit docker/.env and set either API_KEY or TENANT_API_KEYS.
+docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
 ```
 
-**Important scope limitation:** this is a single shared deployment key for the initial hardening milestone. It is not yet per-user login, self-service organization management, usage metering, or per-customer billing. Tenant-key mode adds tenant-scoped ownership checks for docking jobs; the legacy shared-key mode intentionally treats all callers as one shared principal. Do not expose this shared-key deployment as a public multi-customer service until those controls, rate limits, and job quotas are implemented. The MCP stdio server is intended for a trusted local runtime and has no remote authentication layer.
+The API listens on `http://localhost:8000`. Production mode disables interactive API documentation routes. Redis is reachable only on the Compose network; its port is not published to the host by the sample Compose file.
 
+## REST API authentication
 
-## Tenant API keys and docking job isolation
+All `/api/` routes require the `X-API-Key` header. Health probes are public. Production fails closed when API authentication is missing or its configuration is invalid. API documentation routes are disabled in production. Molecular inputs are bounded and validated, and sensitive molecular inputs are not written to application logs.
 
-For a multi-organization deployment, configure `TENANT_API_KEYS` as a JSON object whose keys are stable tenant IDs and whose values are unique random secrets of at least 32 characters. Example (replace these placeholders with independently generated secrets):
+### Single shared deployment key
+
+For a single trusted deployment, set a long random `API_KEY` in `docker/.env` and send it as `X-API-Key`:
 
 ```bash
-TENANT_API_KEYS='{"university-lab":"REPLACE_WITH_40_PLUS_RANDOM_CHARACTERS","pharma-rnd":"REPLACE_WITH_ANOTHER_40_PLUS_RANDOM_CHARACTERS"}'
+curl -H "X-API-Key: $API_KEY" "http://localhost:8000/api/rhea/search?q=glucose"
 ```
 
-When `TENANT_API_KEYS` is configured, tenant keys are used for API authentication and the legacy shared `API_KEY` is not accepted as a fallback. Docking submission writes the tenant owner to Redis before enqueueing the Celery task. Both status polling and SSE streaming verify that owner; unknown, expired, or cross-tenant task IDs return the same 404 response. Ownership metadata expires after `JOB_OWNERSHIP_TTL_SECONDS` (7 days by default), so task result retention should be aligned with that period.
+This mode treats every authenticated caller as the same principal (`_legacy_shared`). It is not suitable for isolating unrelated customers from one another.
 
-This is an environment-managed tenant-key MVP, not a self-service organization/account system: key issuance, rotation workflows, billing, rate limits, per-tenant compute quotas, and database-backed audit history remain future work. Redis availability is required for docking submission and task access; the API fails closed if ownership metadata cannot be checked.
+### Tenant API keys
 
+For a multi-organization deployment, configure `TENANT_API_KEYS` as a JSON object mapping stable tenant IDs to unique random secrets of at least 32 characters:
 
-## Tenant quotas and usage metering
+```bash
+TENANT_API_KEYS='{"university-lab":"REPLACE_WITH_A_LONG_RANDOM_SECRET","pharma-rnd":"REPLACE_WITH_A_DIFFERENT_LONG_RANDOM_SECRET"}'
+```
 
-Docking submissions are metered per tenant using an atomic Redis counter scoped to the UTC calendar day. The default cap is 25 submitted jobs per tenant per UTC day. Set `DEFAULT_DAILY_JOB_QUOTA` to change the default, or provide per-tenant overrides through `TENANT_DAILY_JOB_QUOTAS`:
+When `TENANT_API_KEYS` is configured, tenant keys are used for authentication and the legacy shared `API_KEY` is not accepted as a fallback. Tenant keys must be generated and managed outside the application; do not commit real secrets to Git. Key issuance, rotation automation, self-service organization management and a database-backed audit trail are not provided.
+
+Docking submission stores the authenticated tenant as task owner in Redis before enqueueing. Status polling and SSE streaming check ownership; unknown, expired and cross-tenant task IDs return the same 404 response. Ownership metadata expires after `JOB_OWNERSHIP_TTL_SECONDS` (604800 seconds / seven days by default).
+
+## Docking quotas and usage
+
+Redis is required for docking submission, ownership checks, quotas and usage metrics. If ownership cannot be checked, the API fails closed.
+
+### Daily submission quota
+
+The default is 25 submitted jobs per tenant per UTC day. Configure the default or tenant-specific overrides:
 
 ```bash
 DEFAULT_DAILY_JOB_QUOTA=25
 TENANT_DAILY_JOB_QUOTAS='{"university-lab":50,"pharma-rnd":250}'
 ```
 
-A submission over the cap receives HTTP 429 with the configured limit, current usage, reset timestamp, and `Retry-After` header. The authenticated tenant can inspect its own usage at `GET /api/docking/usage/daily`; the response includes jobs submitted, daily limit, remaining allowance, and UTC reset time. Redis Lua makes quota reservation atomic under concurrent requests. If ownership registration or queue submission fails, the reserved count is rolled back.
+Over-quota submissions return HTTP 429 with usage and reset information. An authenticated tenant can read its own usage from `GET /api/docking/usage/daily`. Redis Lua scripts make reservations atomic; failed queue submissions roll back reservations where Redis remains available.
 
-### Concurrent job limits
+### Concurrent jobs
 
-The default tenant limit is two queued-or-running docking jobs. Configure a different positive limit per tenant:
+The default is two queued-or-running jobs per tenant:
 
 ```bash
 DEFAULT_MAX_CONCURRENT_JOBS=2
 TENANT_CONCURRENT_JOB_LIMITS='{"university-lab":3,"pharma-rnd":8}'
 ```
 
-Redis sorted-set reservations are atomic and are acquired before enqueueing. A worker releases its reservation in a `finally` block after success or handled failure. Reservations expire after 48 hours as a recovery bound if a worker is terminated before cleanup; very long queue outages can therefore require operational review before accepting new work.
+Reservations use Redis sorted sets and expire after 48 hours as a recovery bound if a worker is terminated before cleanup. Investigate prolonged queue outages before relying on the displayed active-job count.
 
-### Compute metering and estimate-only pricing
+### Usage metering and estimate-only pricing
 
-Workers record wall-clock execution seconds, completed jobs, and failed jobs per tenant and UTC day. Metrics are retained in Redis for 90 days. Configure a per-minute rate in integer US cents:
+Workers record wall-clock execution seconds and completed/failed job counts per tenant and UTC day. Metrics are retained in Redis for 90 days. Optional estimate rates are configured in integer US cents per minute:
 
 ```bash
 DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS=0
 TENANT_COMPUTE_PRICE_PER_MINUTE_CENTS='{"university-lab":15,"pharma-rnd":30}'
 ```
 
-The usage endpoint now includes active jobs, concurrency limit, compute seconds, billable minutes (rounded up), completed/failed jobs, and an estimated cost in cents. A zero default rate means no charge estimate unless an organization-specific rate is configured. This is a transparent estimate based on wall-clock worker time, not measured CPU/GPU utilization, a contractual price, invoice, or payment. It is not a billing ledger.
+The usage endpoint reports active jobs, limits, compute seconds, rounded-up billable minutes, completed/failed jobs and estimated cost in cents. This is an estimate based on wall-clock worker time, not CPU/GPU utilization, a contractual price, invoice or payment. There is no billing ledger or payment processing.
 
-Redis remains the operational source of truth. Metrics are not yet archived to a durable analytics database, and worker hard-kills can prevent final usage accounting even though the concurrency reservation has an expiry.
+Redis is the current operational source of truth. Metrics are not archived to a durable analytics database, and hard-killed workers may not complete final usage accounting. The 48-hour concurrency lease provides a recovery bound, not proof that a job completed.
+
+## Operational and security boundaries
+
+- Keep Redis and Celery broker/result services on a private network. The sample Compose file does not publish Redis to the host.
+- Use unique tenant secrets, protect `docker/.env`, and rotate credentials operationally if exposed.
+- The tenant-key feature is environment-managed; it is not a full customer identity or organization-management product.
+- The MCP stdio server is intended for a trusted local runtime and does not provide remote MCP authentication.
+- No invoice, payment, or live customer billing is performed.
+- CI tests exercise authentication, Redis Lua quota/ownership paths and mocked worker lifecycle behavior. They do not constitute a live molecular-docking acceptance test against PDBe, Open Babel, Meeko or AutoDock Vina.

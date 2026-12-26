@@ -1,8 +1,6 @@
 services:
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -16,30 +14,36 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - REDIS_URL=redis://redis:6379/0
-      - CELERY_BROKER_URL=redis://redis:6379/1
-      - CELERY_RESULT_BACKEND=redis://redis:6379/2
-      - APP_ENV=production
-      - DEBUG=false
-      - API_KEY=${API_KEY:?Set API_KEY in docker/.env}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      APP_ENV: production
+      DEBUG: "false"
+      API_KEY: ${API_KEY:-}
+      TENANT_API_KEYS: ${TENANT_API_KEYS:-}
+      JOB_OWNERSHIP_TTL_SECONDS: ${JOB_OWNERSHIP_TTL_SECONDS:-604800}
+      DEFAULT_DAILY_JOB_QUOTA: ${DEFAULT_DAILY_JOB_QUOTA:-25}
+      TENANT_DAILY_JOB_QUOTAS: ${TENANT_DAILY_JOB_QUOTAS:-}
+      DEFAULT_MAX_CONCURRENT_JOBS: ${DEFAULT_MAX_CONCURRENT_JOBS:-2}
+      TENANT_CONCURRENT_JOB_LIMITS: ${TENANT_CONCURRENT_JOB_LIMITS:-}
+      DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS: ${DEFAULT_COMPUTE_PRICE_PER_MINUTE_CENTS:-0}
+      TENANT_COMPUTE_PRICE_PER_MINUTE_CENTS: ${TENANT_COMPUTE_PRICE_PER_MINUTE_CENTS:-}
     depends_on:
       redis:
         condition: service_healthy
     volumes:
       - ../data:/app/data
-      - ../app:/app/app   # <--- این خط اضافه شد
 
   worker-docking:
     build:
       context: ..
       dockerfile: docker/Dockerfile.vina
     environment:
-      - REDIS_URL=redis://redis:6379/0
-      - CELERY_BROKER_URL=redis://redis:6379/1
-      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
     depends_on:
       redis:
         condition: service_healthy
     volumes:
       - ../data:/app/data
-      - ../app:/app/app   # <--- این خط اضافه شد
