@@ -28,7 +28,6 @@ class RecordingRedis:
 
 
 def run_validation_failure(monkeypatch, *, smiles, pdb_id, tenant_id, task_id):
-    client = RecordingRedis()
     monkeypatch.setattr("app.workers.docking_tasks.redis.Redis", RecordingRedis)
     # Capture the exact instance created by the task.
     original_from_url = RecordingRedis.from_url.__func__
@@ -40,13 +39,16 @@ def run_validation_failure(monkeypatch, *, smiles, pdb_id, tenant_id, task_id):
 
     clients = []
     monkeypatch.setattr(RecordingRedis, "from_url", classmethod(make_client))
-    with dock_ligand_task.push_request(id=task_id):
+    dock_ligand_task.push_request(id=task_id)
+    try:
         result = dock_ligand_task.run(
             smiles=smiles,
             pdb_id=pdb_id,
             tenant_id=tenant_id,
             usage_day="2026-12-26",
         )
+    finally:
+        dock_ligand_task.pop_request()
     return result, clients[0]
 
 
@@ -101,13 +103,16 @@ def test_worker_metrics_failure_does_not_mask_task_result_or_skip_client_close(m
             raise OSError("private redis connection detail")
 
     monkeypatch.setattr("app.workers.docking_tasks.redis.Redis", BrokenMetricsRedis)
-    with dock_ligand_task.push_request(id="worker-task-redis-down"):
+    dock_ligand_task.push_request(id="worker-task-redis-down")
+    try:
         result = dock_ligand_task.run(
             smiles="CCO",
             pdb_id="invalid",
             tenant_id="worker-tenant-outage",
             usage_day="2026-12-26",
         )
+    finally:
+        dock_ligand_task.pop_request()
 
     assert result == {"status": "error", "error": "Invalid PDB accession"}
     assert len(clients) == 1
